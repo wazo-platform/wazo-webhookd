@@ -3,16 +3,19 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import socket
-import urllib.parse
 from email.message import Message
 from typing import TYPE_CHECKING, NamedTuple
 
 import requests
 from celery import Task
 from jinja2.sandbox import SandboxedEnvironment
+from requests.adapters import HTTPAdapter
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 from wazo_webhookd.services.helpers import (
     RequestDetailsDict,
@@ -57,6 +60,26 @@ def parse_content_type(content_type: str) -> tuple[str, dict[str, str]]:
     return (media_type, params)
 
 
+class BlockedCallbackHost(Exception):
+    def __init__(self, url: str) -> None:
+        self.url = url
+        super().__init__(url)
+
+
+class BlockedHostGuardAdapter(HTTPAdapter):
+    def send(self, request, *args, **kwargs):
+        if Service.url_targets_blocked_host(request.url):
+            raise BlockedCallbackHost(request.url)
+        return super().send(request, *args, **kwargs)
+
+
+def address_is_blocked(address: str | int) -> bool:
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
 def build_content_type_header(mimetype: str, options: dict[str, str]) -> str:
     content_type_options = "; ".join(map("=".join, options.items()))
     return f"{mimetype}; {content_type_options}" if content_type_options else mimetype
@@ -80,15 +103,6 @@ class Service:
 
         url = SandboxedEnvironment().from_string(options['url']).render(values)
 
-        if subscription['owner_user_uuid'] and cls.url_is_localhost(url):
-            # some services only listen on 127.0.0.1 and should not be accessible to users
-            logger.warning(
-                'Rejecting callback from user "%s" to url "%s": remote host is localhost!',
-                subscription['owner_user_uuid'],
-                url,
-            )
-            return None
-
         body = options.get('body')
 
         if body:
@@ -110,21 +124,45 @@ class Service:
             verify = True if verify == 'true' else verify
             verify = False if verify == 'false' else verify
 
-        with requests_automatic_hook_retry(task), requests.Session() as session:
-            with session.request(
-                options['method'],
+        try:
+            with requests_automatic_hook_retry(task), requests.Session() as session:
+                if subscription['owner_user_uuid']:
+                    guard = BlockedHostGuardAdapter()
+                    session.mount('http://', guard)
+                    session.mount('https://', guard)
+                with session.request(
+                    options['method'],
+                    url,
+                    data=data,
+                    verify=verify,
+                    headers=headers,
+                    timeout=REQUEST_TIMEOUTS,
+                ) as r:
+                    r.raise_for_status()  # type: ignore
+                    return requests_automatic_detail(r)
+        except BlockedCallbackHost as e:
+            # some services only listen on loopback and should not be accessible to users
+            logger.warning(
+                'Rejecting callback from user "%s" to url "%s": request to "%s" refused, '
+                'its host is a loopback or unspecified address',
+                subscription['owner_user_uuid'],
                 url,
-                data=data,
-                verify=verify,
-                headers=headers,
-                timeout=REQUEST_TIMEOUTS,
-            ) as r:
-                r.raise_for_status()  # type: ignore
-                return requests_automatic_detail(r)
+                e.url,
+            )
+            return None
 
     @staticmethod
-    def url_is_localhost(url: str) -> bool:
-        if not (remote_host := urllib.parse.urlparse(url).hostname):
+    def url_targets_blocked_host(url: str) -> bool:
+        try:
+            host = parse_url(url).host
+        except LocationParseError:
             return False
-        remote_address = socket.gethostbyname(remote_host)
-        return remote_address == '127.0.0.1'
+        if not host:
+            return False
+        if host.startswith('[') and host.endswith(']'):
+            host = host[1:-1]
+        try:
+            answers = socket.getaddrinfo(host, None)
+        except (socket.gaierror, UnicodeError):
+            return False
+        return any(address_is_blocked(answer[4][0]) for answer in answers)

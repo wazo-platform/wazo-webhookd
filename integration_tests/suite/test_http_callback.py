@@ -149,6 +149,25 @@ TEST_USER_SUBSCRIPTION_LOCALHOST_SENTINEL = {
     'owner_user_uuid': ALICE_USER_UUID,
     'events_user_uuid': ALICE_USER_UUID,
 }
+TEST_USER_SUBSCRIPTION_UNSPECIFIED_SENTINEL = {
+    'name': 'unspecified',
+    'service': 'http',
+    'config': {'url': 'http://0.0.0.0:9300/1.0/sentinel', 'method': 'post'},
+    'events': ['trigger'],
+    'owner_user_uuid': ALICE_USER_UUID,
+    'events_user_uuid': ALICE_USER_UUID,
+}
+TEST_USER_SUBSCRIPTION_REDIRECT_TO_SENTINEL = {
+    'name': 'redirect',
+    'service': 'http',
+    'config': {
+        'url': 'http://third-party-http:1080/redirect-to-sentinel',
+        'method': 'post',
+    },
+    'events': ['trigger'],
+    'owner_user_uuid': ALICE_USER_UUID,
+    'events_user_uuid': ALICE_USER_UUID,
+}
 TEST_SUBSCRIPTION_FILTER_WAZO_UUID = {
     'name': 'test',
     'service': 'http',
@@ -774,6 +793,88 @@ class TestHTTPCallback(BaseIntegrationTest):
             ),
             timeout=10,
             interval=0.5,
+        )
+        assert_that(self.sentinel.called(), is_(False))
+
+    def _publish_trigger_and_control_events(self):
+        self.bus.publish(
+            trigger_event(),
+            routing_key=SOME_ROUTING_KEY,
+            headers={
+                'name': TRIGGER_EVENT_NAME,
+                f'user_uuid:{ALICE_USER_UUID}': True,
+            },
+        )
+        self.bus.publish(
+            event(name=ANOTHER_TRIGGER_EVENT_NAME),
+            routing_key=SOME_ROUTING_KEY,
+            headers={
+                'name': ANOTHER_TRIGGER_EVENT_NAME,
+                'tenant_uuid': USERS_TENANT,
+                f'user_uuid:{ALICE_USER_UUID}': True,
+            },
+        )
+
+    def _assert_delivered_once(self, subscription):
+        webhookd = self.make_webhookd(MASTER_TOKEN, subscription['owner_tenant_uuid'])
+
+        def delivered():
+            logs = webhookd.subscriptions.get_logs(subscription['uuid'])
+            assert_that(logs['total'], equal_to(1))
+
+        until.assert_(delivered, timeout=10, interval=0.5)
+
+    @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
+    @subscription(TEST_USER_SUBSCRIPTION_UNSPECIFIED_SENTINEL)
+    def test_given_http_user_subscription_to_unspecified_host_then_sentinel_not_called(
+        self, control_subscription, sentinel_subscription
+    ):
+        self._publish_trigger_and_control_events()
+
+        until.assert_(
+            self.make_third_party_verify_callback(
+                request={'method': 'GET', 'path': '/test'}, count=1, exact=True
+            ),
+            timeout=10,
+            interval=0.5,
+        )
+        self._assert_delivered_once(sentinel_subscription)
+        assert_that(self.sentinel.called(), is_(False))
+
+    @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
+    @subscription(TEST_USER_SUBSCRIPTION_REDIRECT_TO_SENTINEL)
+    def test_given_http_user_subscription_redirected_to_unspecified_host_then_sentinel_not_called(
+        self, control_subscription, redirect_subscription
+    ):
+        self.third_party.mock_any_response(
+            {
+                'httpRequest': {'method': 'POST', 'path': '/redirect-to-sentinel'},
+                'httpResponse': {
+                    'statusCode': 307,
+                    'headers': [
+                        {
+                            'name': 'Location',
+                            'values': ['http://0.0.0.0:9300/1.0/sentinel'],
+                        }
+                    ],
+                },
+            }
+        )
+
+        self._publish_trigger_and_control_events()
+
+        until.assert_(
+            self.make_third_party_verify_callback(
+                request={'method': 'GET', 'path': '/test'}, count=1, exact=True
+            ),
+            timeout=10,
+            interval=0.5,
+        )
+        self._assert_delivered_once(redirect_subscription)
+        self.third_party.verify(
+            request={'method': 'POST', 'path': '/redirect-to-sentinel'},
+            count=1,
+            exact=True,
         )
         assert_that(self.sentinel.called(), is_(False))
 
