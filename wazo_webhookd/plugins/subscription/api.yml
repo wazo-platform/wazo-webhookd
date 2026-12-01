@@ -165,7 +165,7 @@ paths:
       operationId: update_user_subscription
       parameters:
         - $ref: '#/parameters/SubscriptionUUID'
-        - $ref: '#/parameters/SubscriptionBody'
+        - $ref: '#/parameters/UserSubscriptionBody'
       tags:
         - subscriptions
         - users
