@@ -102,17 +102,29 @@ BLOCKED_HOSTS = [
     ('http://[::ffff:0.0.0.0]/', '::ffff:0.0.0.0', ['::ffff:0.0.0.0']),
     ('http://[::]/', '::', ['::']),
     ('http://localhost/', 'localhost', ['127.0.0.1', '::1']),
+    ('http://169.254.169.254/', '169.254.169.254', ['169.254.169.254']),
+    ('http://10.0.0.1/', '10.0.0.1', ['10.0.0.1']),
+    ('http://172.16.0.1/', '172.16.0.1', ['172.16.0.1']),
+    ('http://192.168.1.1/', '192.168.1.1', ['192.168.1.1']),
+    ('http://100.64.0.1/', '100.64.0.1', ['100.64.0.1']),
+    ('http://[fe80::1]/', 'fe80::1', ['fe80::1']),
+    ('http://[fd00::1]/', 'fd00::1', ['fd00::1']),
+    ('http://[::ffff:10.0.0.1]/', '::ffff:10.0.0.1', ['::ffff:10.0.0.1']),
 ]
 ALLOWED_HOSTS = [
-    ('http://example.com/', 'example.com', ['203.0.113.10', '2001:db8::10']),
+    ('http://example.com/', 'example.com', ['8.8.8.8']),
+    ('http://example.com/', 'example.com', ['2606:4700::1111']),
+    ('http://example.com/', 'example.com', ['::ffff:8.8.8.8']),
 ]
 PUBLIC_ANSWERS = {
-    'example.com': ['203.0.113.10', '2001:db8::10'],
-    'other.example.com': ['203.0.113.20'],
+    'example.com': ['8.8.8.8', '2606:4700::1111', '::ffff:8.8.8.8'],
+    'other.example.com': ['8.8.4.4'],
 }
-LOOPBACK_ANSWERS = {
+REFUSED_ANSWERS = {
     '0.0.0.0': ['0.0.0.0'],
     '127.0.0.1': ['127.0.0.1'],
+    '169.254.169.254': ['169.254.169.254'],
+    '10.0.0.1': ['10.0.0.1'],
 }
 
 
@@ -141,7 +153,7 @@ def _resolver(answers):
 def resolve():
     with patch(
         GETADDRINFO,
-        side_effect=_resolver({**PUBLIC_ANSWERS, **LOOPBACK_ANSWERS}),
+        side_effect=_resolver({**PUBLIC_ANSWERS, **REFUSED_ANSWERS}),
     ) as getaddrinfo:
         yield getaddrinfo
 
@@ -206,19 +218,29 @@ def test_url_targets_allowed_host(url, host, addresses):
     getaddrinfo.assert_called_once_with(host, None)
 
 
-def test_multi_record_with_one_loopback_is_blocked():
+@pytest.mark.parametrize(
+    'addresses',
+    [
+        ['8.8.8.8', '10.0.0.1'],
+        ['8.8.8.8', '127.0.0.1'],
+        ['10.0.0.1', '8.8.8.8'],
+        ['8.8.8.8', '169.254.169.254', '8.8.4.4'],
+    ],
+)
+def test_multi_record_with_one_non_public_record_is_blocked(addresses):
     with patch(
         GETADDRINFO,
-        return_value=_answer(['203.0.113.10', '127.0.0.1']),
+        return_value=_answer(addresses),
     ):
         assert Service.url_targets_blocked_host('http://example.com/') is True
 
 
-@pytest.mark.parametrize('address', ['::ffff:127.0.0.1', '::ffff:0.0.0.0'])
+@pytest.mark.parametrize(
+    'address', ['::ffff:10.0.0.1', '::ffff:169.254.169.254', '::ffff:127.0.0.1']
+)
 def test_ipv4_mapped_is_unwrapped(address):
     with (
-        patch.object(ipaddress.IPv6Address, 'is_loopback', False),
-        patch.object(ipaddress.IPv6Address, 'is_unspecified', False),
+        patch.object(ipaddress.IPv6Address, 'is_global', True),
         patch(
             GETADDRINFO,
             return_value=_answer([address]),
@@ -243,7 +265,10 @@ def test_url_without_host_is_not_blocked(url):
     getaddrinfo.assert_not_called()
 
 
-@pytest.mark.parametrize('url', ['http://0.0.0.0:8668/x', 'https://127.0.0.1/x'])
+@pytest.mark.parametrize(
+    'url',
+    ['http://169.254.169.254/', 'http://0.0.0.0:8668/x', 'https://127.0.0.1/x'],
+)
 def test_user_callback_to_blocked_host_is_dropped(url, resolve, network):
     _, sent = network
 
@@ -251,8 +276,7 @@ def test_user_callback_to_blocked_host_is_dropped(url, resolve, network):
         _run(_subscription(url))
 
     assert refused.value.detail == {
-        'error': f'request to "{url}" refused, '
-        'its host is a loopback or unspecified address'
+        'error': f'request to "{url}" refused, its host is not a public address'
     }
     assert sent == []
 
@@ -286,7 +310,7 @@ def test_prepared_url_host_is_the_one_urllib3_connects_to(resolve, network):
 
 def _refused_url(refused):
     match = re.fullmatch(
-        r'request to "(.*)" refused, its host is a loopback or unspecified address',
+        r'request to "(.*)" refused, its host is not a public address',
         refused.value.detail['error'],
     )
     assert match
@@ -299,6 +323,8 @@ REFUSED_LOCATIONS = [
     'http://example.com\\@127.0.0.1/',
     '//example.com\\@127.0.0.1/',
     'https://127.0.0.1/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://10.0.0.1/',
 ]
 
 

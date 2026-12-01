@@ -157,11 +157,11 @@ TEST_USER_SUBSCRIPTION_UNSPECIFIED_SENTINEL = {
     'owner_user_uuid': ALICE_USER_UUID,
     'events_user_uuid': ALICE_USER_UUID,
 }
-TEST_USER_SUBSCRIPTION_REDIRECT_TO_SENTINEL = {
-    'name': 'redirect',
+TEST_USER_SUBSCRIPTION_PRIVATE_HOST = {
+    'name': 'private host',
     'service': 'http',
     'config': {
-        'url': 'http://third-party-http:1080/redirect-to-sentinel',
+        'url': 'http://third-party-http:1080/private-host',
         'method': 'post',
     },
     'events': ['trigger'],
@@ -815,7 +815,7 @@ class TestHTTPCallback(BaseIntegrationTest):
             },
         )
 
-    def _assert_refused_once(self, subscription):
+    def _assert_refused_once(self, subscription, refused_url):
         webhookd = self.make_webhookd(MASTER_TOKEN, subscription['owner_tenant_uuid'])
 
         def refused():
@@ -827,9 +827,7 @@ class TestHTTPCallback(BaseIntegrationTest):
                         status='error',
                         attempts=1,
                         detail=has_entries(
-                            error=contains_string(
-                                'request to "http://0.0.0.0:9300/1.0/sentinel'
-                            )
+                            error=contains_string(f'request to "{refused_url}')
                         ),
                     )
                 ),
@@ -851,29 +849,16 @@ class TestHTTPCallback(BaseIntegrationTest):
             timeout=10,
             interval=0.5,
         )
-        self._assert_refused_once(sentinel_subscription)
+        self._assert_refused_once(
+            sentinel_subscription, 'http://0.0.0.0:9300/1.0/sentinel'
+        )
         assert_that(self.sentinel.called(), is_(False))
 
     @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
-    @subscription(TEST_USER_SUBSCRIPTION_REDIRECT_TO_SENTINEL)
-    def test_given_http_user_subscription_redirected_to_unspecified_host_then_sentinel_not_called(
-        self, control_subscription, redirect_subscription
+    @subscription(TEST_USER_SUBSCRIPTION_PRIVATE_HOST)
+    def test_given_http_user_subscription_to_private_host_then_third_party_not_called(
+        self, control_subscription, private_host_subscription
     ):
-        self.third_party.mock_any_response(
-            {
-                'httpRequest': {'method': 'POST', 'path': '/redirect-to-sentinel'},
-                'httpResponse': {
-                    'statusCode': 307,
-                    'headers': [
-                        {
-                            'name': 'Location',
-                            'values': ['http://0.0.0.0:9300/1.0/sentinel'],
-                        }
-                    ],
-                },
-            }
-        )
-
         self._publish_trigger_and_control_events()
 
         until.assert_(
@@ -883,13 +868,14 @@ class TestHTTPCallback(BaseIntegrationTest):
             timeout=10,
             interval=0.5,
         )
-        self._assert_refused_once(redirect_subscription)
+        self._assert_refused_once(
+            private_host_subscription, 'http://third-party-http:1080/private-host'
+        )
         self.third_party.verify(
-            request={'method': 'POST', 'path': '/redirect-to-sentinel'},
-            count=1,
+            request={'method': 'POST', 'path': '/private-host'},
+            count=0,
             exact=True,
         )
-        assert_that(self.sentinel.called(), is_(False))
 
     @subscription(TEST_SUBSCRIPTION_LOCALHOST_SENTINEL)
     def test_given_http_subscription_to_localhost_when_bus_event_then_callback_called(
