@@ -1,4 +1,4 @@
-# Copyright 2017-2025 The Wazo Authors  (see the AUTHORS file)
+# Copyright 2017-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from typing import Any
@@ -15,6 +15,7 @@ from hamcrest import (
     has_item,
     has_key,
     has_length,
+    has_properties,
     has_property,
     instance_of,
     not_,
@@ -122,6 +123,19 @@ UNOWNED_USER_1_TEST_SUBSCRIPTION = {
 }
 
 INVALID_SUBSCRIPTION: dict[str, Any] = {}
+
+LOOPBACK_SUBSCRIPTION = {
+    'name': 'loopback',
+    'service': 'http',
+    'config': {'url': 'http://127.0.0.1/x', 'method': 'get'},
+    'events': ['test'],
+}
+
+NOT_PUBLIC_HOST_DETAILS = has_entries(
+    {
+        'config': has_entries({'url': has_entries({'constraint_id': 'public-host'})}),
+    }
+)
 
 
 class TestListSubscriptions(BaseIntegrationTest):
@@ -360,6 +374,16 @@ class TestCreateSubscriptions(BaseIntegrationTest):
             has_entry('items', has_item(has_entry('owner_tenant_uuid', MASTER_TENANT))),
         )
 
+    def test_when_create_http_subscription_to_loopback_host_then_created(self):
+        webhookd = self.make_webhookd(MASTER_TOKEN)
+
+        response = webhookd.subscriptions.create(LOOPBACK_SUBSCRIPTION)
+        webhookd.subscriptions.delete(response['uuid'])
+
+        assert_that(
+            response, has_entry('config', has_entry('url', 'http://127.0.0.1/x'))
+        )
+
     def given_metadata_when_create_subscription_then_metadata_are_attached(self):
         webhookd = self.make_webhookd(MASTER_TOKEN)
 
@@ -377,6 +401,19 @@ class TestCreateSubscriptions(BaseIntegrationTest):
 class TestCreateUserSubscriptions(BaseIntegrationTest):
     asset = 'base'
     wait_strategy = EverythingOkWaitStrategy()
+
+    def test_when_create_http_user_subscription_to_loopback_host_then_400(self):
+        webhookd = self.make_webhookd(USER_1_TOKEN)
+
+        assert_that(
+            calling(webhookd.subscriptions.create_as_user).with_args(
+                LOOPBACK_SUBSCRIPTION
+            ),
+            raises(
+                WebhookdError,
+                has_properties(status_code=400, details=NOT_PUBLIC_HOST_DETAILS),
+            ),
+        )
 
     def test_when_create_http_user_subscription_then_subscription_no_error(self):
         webhookd = self.make_webhookd(USER_1_TOKEN)
@@ -533,6 +570,22 @@ class TestEditUserSubscriptions(BaseIntegrationTest):
                 subscription_['uuid'], ANOTHER_TEST_SUBSCRIPTION
             ),
             raises(WebhookdError, has_property('status_code', 404)),
+        )
+
+    @subscription(USER_1_TEST_SUBSCRIPTION, tenant=USERS_TENANT)
+    def test_given_user_subscription_when_user_edit_to_loopback_host_then_400(
+        self, subscription_
+    ):
+        webhookd = self.make_webhookd(USER_1_TOKEN)
+
+        assert_that(
+            calling(webhookd.subscriptions.update_as_user).with_args(
+                subscription_['uuid'], LOOPBACK_SUBSCRIPTION
+            ),
+            raises(
+                WebhookdError,
+                has_properties(status_code=400, details=NOT_PUBLIC_HOST_DETAILS),
+            ),
         )
 
     @subscription(USER_1_TEST_SUBSCRIPTION, tenant=USERS_TENANT)

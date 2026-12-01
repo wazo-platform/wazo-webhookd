@@ -3,10 +3,22 @@
 
 from typing import Any, Literal, TypedDict
 
-from marshmallow import EXCLUDE, Schema, ValidationError, post_load, pre_load, validates
+from marshmallow import (
+    EXCLUDE,
+    Schema,
+    ValidationError,
+    post_load,
+    pre_load,
+    validates,
+    validates_schema,
+)
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 from xivo.mallow import fields
 from xivo.mallow.validate import Length, OneOf, validate_string_dict
 from xivo.mallow_helpers import ListSchema
+
+from ...services.http.plugin import address_is_blocked
 
 Methods = Literal['head', 'get', 'post', 'put', 'delete']
 VALID_METHODS = ['head', 'get', 'post', 'put', 'delete']
@@ -153,6 +165,40 @@ class UserSubscriptionSchema(Schema):
     )
     config = ConfigField(allow_none=False, required=True)
     metadata_ = fields.Dict(data_key='metadata')
+
+    @validates_schema(skip_on_field_errors=True)
+    def validate_public_callback_host(self, data, **kwargs):
+        if data['service'] != 'http':
+            return
+        if callback_host_is_blocked(data['config']['url']):
+            raise ValidationError(
+                {
+                    'url': {
+                        'message': 'Callback host is not a public address',
+                        'constraint_id': 'public-host',
+                        'constraint': 'public address',
+                    }
+                },
+                'config',
+            )
+
+
+def callback_host_is_blocked(url: str) -> bool:
+    try:
+        host = parse_url(url).host
+    except LocationParseError:
+        # unparsable or templated host: left to the delivery check
+        return False
+    if not host:
+        return False
+    host = host.strip('[]')
+    if host == 'localhost' or host.endswith('.localhost'):
+        return True
+    try:
+        return address_is_blocked(host)
+    except ValueError:
+        # a host name: resolving it here would block the request, delivery checks it
+        return False
 
 
 class SubscriptionListParamsSchema(Schema):
