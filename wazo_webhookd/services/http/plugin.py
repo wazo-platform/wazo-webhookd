@@ -110,8 +110,7 @@ class Service:
             verify = True if verify == 'true' else verify
             verify = False if verify == 'false' else verify
 
-        with requests_automatic_hook_retry(task):
-            session = requests.Session()
+        with requests_automatic_hook_retry(task), requests.Session() as session:
             with session.request(
                 options['method'],
                 url,
