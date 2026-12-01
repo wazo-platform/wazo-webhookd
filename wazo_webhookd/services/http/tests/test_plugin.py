@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import ipaddress
-import logging
+import re
 import socket
 from unittest.mock import Mock, patch
 
@@ -244,21 +244,17 @@ def test_url_without_host_is_not_blocked(url):
 
 
 @pytest.mark.parametrize('url', ['http://0.0.0.0:8668/x', 'https://127.0.0.1/x'])
-def test_user_callback_to_blocked_host_is_dropped(url, resolve, network, caplog):
+def test_user_callback_to_blocked_host_is_dropped(url, resolve, network):
     _, sent = network
 
-    reason = (
-        f'request to "{url}" refused, its host is a loopback or unspecified address'
-    )
-
-    with caplog.at_level(logging.WARNING), pytest.raises(HookExpectedError) as refused:
+    with pytest.raises(HookExpectedError) as refused:
         _run(_subscription(url))
 
-    assert refused.value.detail == {'error': reason}
+    assert refused.value.detail == {
+        'error': f'request to "{url}" refused, '
+        'its host is a loopback or unspecified address'
+    }
     assert sent == []
-    assert caplog.messages == [
-        f'Rejecting callback from user "{USER_UUID}" to url "{url}": {reason}'
-    ]
 
 
 @pytest.mark.parametrize(
@@ -269,14 +265,13 @@ def test_user_callback_to_blocked_host_is_dropped(url, resolve, network, caplog)
         '\thttp://127.0.0.1/',
     ],
 )
-def test_prepared_url_is_checked(url, resolve, network, caplog):
+def test_prepared_url_is_checked(url, resolve, network):
     _, sent = network
 
-    with caplog.at_level(logging.WARNING), pytest.raises(HookExpectedError):
+    with pytest.raises(HookExpectedError):
         _run(_subscription(url))
 
     assert sent == []
-    assert 'Rejecting callback from user' in caplog.text
 
 
 def test_prepared_url_host_is_the_one_urllib3_connects_to(resolve, network):
@@ -289,15 +284,13 @@ def test_prepared_url_host_is_the_one_urllib3_connects_to(resolve, network):
     assert result is not None
 
 
-def _assert_refused_hop_is_logged(caplog, refused, rendered_url):
-    [record] = caplog.records
-    owner, logged_url, refused_url = record.args
-    assert (owner, logged_url) == (USER_UUID, rendered_url)
-    assert refused_url != rendered_url
-    assert f'request to "{refused_url}" refused' in refused.value.detail['error']
-    assert Service.url_targets_blocked_host(refused_url) is True
-    assert 'localhost' not in record.getMessage()
-    return refused_url
+def _refused_url(refused):
+    match = re.fullmatch(
+        r'request to "(.*)" refused, its host is a loopback or unspecified address',
+        refused.value.detail['error'],
+    )
+    assert match
+    return match.group(1)
 
 
 REFUSED_LOCATIONS = [
@@ -312,30 +305,30 @@ REFUSED_LOCATIONS = [
 @pytest.mark.parametrize('status_code', [302, 307])
 @pytest.mark.parametrize('location', REFUSED_LOCATIONS)
 def test_redirect_to_blocked_host_is_not_followed(
-    location, status_code, resolve, network, caplog
+    location, status_code, resolve, network
 ):
     routes, sent = network
     routes['http://example.com/hook'] = (status_code, location)
 
-    with caplog.at_level(logging.WARNING), pytest.raises(HookExpectedError) as refused:
+    with pytest.raises(HookExpectedError) as refused:
         _run(_subscription('http://example.com/hook'))
 
     assert sent == ['http://example.com/hook']
-    _assert_refused_hop_is_logged(caplog, refused, 'http://example.com/hook')
+    refused_url = _refused_url(refused)
+    assert refused_url != 'http://example.com/hook'
+    assert Service.url_targets_blocked_host(refused_url) is True
 
 
-def test_redirect_refused_at_second_hop_is_not_followed(resolve, network, caplog):
+def test_redirect_refused_at_second_hop_is_not_followed(resolve, network):
     routes, sent = network
     routes['http://example.com/hook'] = (302, 'http://other.example.com/next')
     routes['http://other.example.com/next'] = (307, 'http://0.0.0.0:9300/')
 
-    with caplog.at_level(logging.WARNING), pytest.raises(HookExpectedError) as refused:
+    with pytest.raises(HookExpectedError) as refused:
         _run(_subscription('http://example.com/hook'))
 
     assert sent == ['http://example.com/hook', 'http://other.example.com/next']
-    assert _assert_refused_hop_is_logged(
-        caplog, refused, 'http://example.com/hook'
-    ) == ('http://0.0.0.0:9300/')
+    assert _refused_url(refused) == 'http://0.0.0.0:9300/'
 
 
 def test_redirect_to_allowed_target_is_followed(resolve, network):

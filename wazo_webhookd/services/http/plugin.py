@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import logging
 import socket
 from email.message import Message
 from typing import TYPE_CHECKING, NamedTuple
@@ -28,9 +27,6 @@ if TYPE_CHECKING:
     from ...config import WebhookdConfigDict
     from ...database.models import Subscription
     from ...types import ServicePluginDependencyDict
-
-
-logger = logging.getLogger(__name__)
 
 
 class RequestTimeouts(NamedTuple):
@@ -143,13 +139,6 @@ class Service:
                     return requests_automatic_detail(r)
         except BlockedCallbackHost as e:
             # some services only listen on loopback and should not be accessible to users
-            logger.warning(
-                'Rejecting callback from user "%s" to url "%s": request to "%s" refused, '
-                'its host is a loopback or unspecified address',
-                subscription['owner_user_uuid'],
-                url,
-                e.url,
-            )
             raise HookExpectedError(
                 {
                     'error': f'request to "{e.url}" refused, '
