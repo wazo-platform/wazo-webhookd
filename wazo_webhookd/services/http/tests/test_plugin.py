@@ -1,15 +1,16 @@
 # Copyright 2025-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import http.client
+import io
 import ipaddress
 import re
 import socket
+import ssl
 from unittest.mock import Mock, patch
 
 import pytest
-import requests
-from requests.adapters import HTTPAdapter
-from requests.structures import CaseInsensitiveDict
+from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.exceptions import LocationParseError
 
 from ...helpers import HookExpectedError, HookRetry
@@ -90,6 +91,8 @@ def test_parse_content_type(header, expected):
 
 
 GETADDRINFO = 'wazo_webhookd.services.http.plugin.socket.getaddrinfo'
+CREATE_CONNECTION = 'wazo_webhookd.services.http.plugin.connection.create_connection'
+TLS_WRAP = 'urllib3.connection.ssl_wrap_socket'
 USER_UUID = '00000000-0000-4000-8000-000000000001'
 WAZO_UUID = '00000000-0000-4000-8000-000000000002'
 BLOCKED_HOSTS = [
@@ -158,31 +161,54 @@ def resolve():
         yield getaddrinfo
 
 
-def _response(request, status_code=200, location=None, body=b'sent'):
-    response = requests.Response()
-    response.status_code = status_code
-    response.url = request.url
-    response.request = request
-    response._content = body
-    response._content_consumed = True  # type: ignore[attr-defined]
-    response.headers = CaseInsensitiveDict({'Content-Type': 'text/plain'})
+def _http_response(method, status_code, location):
+    lines = [
+        f'HTTP/1.1 {status_code} Canned',
+        'Content-Type: text/plain; charset=utf-8',
+        'Content-Length: 4',
+    ]
     if location is not None:
-        response.headers['Location'] = location
-    response.encoding = 'utf-8'
+        lines.append(f'Location: {location}')
+    raw = '\r\n'.join(lines) + '\r\n\r\nsent'
+    sock = Mock()
+    sock.makefile.return_value = io.BytesIO(raw.encode())
+    response = http.client.HTTPResponse(sock, method=method)
+    response.begin()
     return response
 
 
+def _pool_url(pool, path):
+    default_port = {'http': 80, 'https': 443}[pool.scheme]
+    port = '' if pool.port == default_port else f':{pool.port}'
+    return f'{pool.scheme}://{pool.host}{port}{path}'
+
+
 @pytest.fixture
-def network():
+def connect():
+    with patch(CREATE_CONNECTION, return_value=Mock()) as create_connection:
+        yield create_connection
+
+
+def _connected(connect):
+    return [call.args[0] for call in connect.call_args_list]
+
+
+@pytest.fixture
+def network(connect):
     routes: dict[str, tuple[int, str | None]] = {}
     sent: list[str] = []
 
-    def send(adapter, request, **kwargs):
-        sent.append(request.url)
-        status_code, location = routes.get(request.url, (200, None))
-        return _response(request, status_code, location)
+    def make_request(pool, conn, method, url, **kwargs):
+        conn.connect()
+        conn.close()
+        full_url = _pool_url(pool, url)
+        sent.append(full_url)
+        status_code, location = routes.get(full_url, (200, None))
+        return _http_response(method, status_code, location)
 
-    with patch.object(HTTPAdapter, 'send', autospec=True, side_effect=send):
+    with patch.object(
+        HTTPConnectionPool, '_make_request', autospec=True, side_effect=make_request
+    ):
         yield routes, sent
 
 
@@ -396,22 +422,15 @@ def test_system_subscription_is_not_checked(resolve, network):
     assert redirected is not None
 
 
-def test_unresolved_host_is_retried():
-    def refuse(adapter, request, **kwargs):
-        raise requests.exceptions.ConnectionError('unreachable', request=request)
+def test_unresolved_host_is_retried(resolve, connect, network):
+    _, sent = network
 
-    with (
-        patch(
-            GETADDRINFO,
-            side_effect=socket.gaierror(socket.EAI_NONAME, 'Name or service not known'),
-        ) as getaddrinfo,
-        patch.object(HTTPAdapter, 'send', autospec=True, side_effect=refuse) as send,
-    ):
-        with pytest.raises(HookRetry):
-            _run(_subscription('http://unknown.example.com/hook'))
+    with pytest.raises(HookRetry):
+        _run(_subscription('http://unknown.example.com/hook'))
 
-    getaddrinfo.assert_called_once_with('unknown.example.com', None)
-    send.assert_called_once()
+    resolve.assert_called_once_with('unknown.example.com', None)
+    assert _connected(connect) == []
+    assert sent == []
 
 
 def test_host_refused_by_idna_codec_is_an_error_not_a_retry():
@@ -422,3 +441,78 @@ def test_host_refused_by_idna_codec_is_an_error_not_a_retry():
             _run(_subscription(f'http://{host}/hook'))
 
     getaddrinfo.assert_called_once_with(host, None)
+
+
+def _rebinding_resolver(host, *addresses):
+    answers = iter(addresses)
+
+    def getaddrinfo(name, port, *args, **kwargs):
+        if name != host:
+            raise socket.gaierror(socket.EAI_NONAME, 'Name or service not known')
+        return _answer([next(answers)])
+
+    return getaddrinfo
+
+
+def test_connection_goes_to_the_checked_address(connect, network):
+    _, sent = network
+    rebinding = _rebinding_resolver('example.com', '8.8.8.8', '127.0.0.1')
+
+    with patch(GETADDRINFO, side_effect=rebinding) as getaddrinfo:
+        _run(_subscription('http://example.com/hook'))
+
+    getaddrinfo.assert_called_once_with('example.com', None)
+    assert _connected(connect) == [('8.8.8.8', 80)]
+    assert sent == ['http://example.com/hook']
+
+
+def test_redirect_hop_goes_to_its_checked_address(connect, network):
+    routes, sent = network
+    routes['http://example.com/hook'] = (302, 'http://other.example.com/next')
+    answers = {
+        'example.com': iter(['8.8.8.8']),
+        'other.example.com': iter(['8.8.4.4', '127.0.0.1']),
+    }
+
+    def getaddrinfo(name, port, *args, **kwargs):
+        return _answer([next(answers[name])])
+
+    with patch(GETADDRINFO, side_effect=getaddrinfo):
+        _run(_subscription('http://example.com/hook'))
+
+    assert _connected(connect) == [('8.8.8.8', 80), ('8.8.4.4', 80)]
+    assert sent == ['http://example.com/hook', 'http://other.example.com/next']
+
+
+def test_next_checked_address_is_tried_when_one_is_unreachable(
+    resolve, connect, network
+):
+    _, sent = network
+    connect.side_effect = [OSError('unreachable'), Mock()]
+
+    _run(_subscription('http://example.com/hook'))
+
+    assert _connected(connect) == [('8.8.8.8', 80), ('2606:4700::1111', 80)]
+    assert sent == ['http://example.com/hook']
+
+
+def test_https_verifies_the_host_name_on_the_checked_address(resolve, connect):
+    with patch(TLS_WRAP, side_effect=ssl.SSLError('stop')) as tls_wrap:
+        with pytest.raises(HookRetry):
+            _run(_subscription('https://example.com/hook'))
+
+    assert _connected(connect) == [('8.8.8.8', 443)]
+    assert tls_wrap.call_args.kwargs['server_hostname'] == 'example.com'
+    assert tls_wrap.call_args.kwargs['ssl_context'].verify_mode == ssl.CERT_REQUIRED
+
+
+def test_proxied_request_connects_to_the_proxy(resolve, connect, network, monkeypatch):
+    for name in ('NO_PROXY', 'no_proxy', 'HTTP_PROXY'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('http_proxy', 'http://proxy.example.com:3128')
+
+    _run(_subscription('http://example.com/hook'))
+    with pytest.raises(HookExpectedError):
+        _run(_subscription('http://127.0.0.1/hook'))
+
+    assert _connected(connect) == [('proxy.example.com', 3128)]

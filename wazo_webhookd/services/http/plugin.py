@@ -13,8 +13,15 @@ import requests
 from celery import Task
 from jinja2.sandbox import SandboxedEnvironment
 from requests.adapters import HTTPAdapter
-from urllib3.exceptions import LocationParseError
-from urllib3.util import parse_url
+from requests.utils import select_proxy
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import (
+    ConnectTimeoutError,
+    LocationParseError,
+    NewConnectionError,
+)
+from urllib3.util import connection, parse_url
 
 from wazo_webhookd.services.helpers import (
     HookExpectedError,
@@ -63,11 +70,8 @@ class BlockedCallbackHost(Exception):
         super().__init__(url)
 
 
-class BlockedHostGuardAdapter(HTTPAdapter):
-    def send(self, request, *args, **kwargs):
-        if Service.url_targets_blocked_host(request.url):
-            raise BlockedCallbackHost(request.url)
-        return super().send(request, *args, **kwargs)
+class BlockedAddress(Exception):
+    pass
 
 
 def address_is_blocked(address: str | int) -> bool:
@@ -75,6 +79,80 @@ def address_is_blocked(address: str | int) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return not ip.is_global
+
+
+def resolve_checked(host: str) -> list[str]:
+    answers = socket.getaddrinfo(host, None)
+    addresses = list(dict.fromkeys(str(answer[4][0]) for answer in answers))
+    if any(address_is_blocked(address) for address in addresses):
+        raise BlockedAddress(host)
+    return addresses
+
+
+class CheckedHTTPConnection(HTTPConnection):
+    # overrides urllib3 1.26 private HTTPConnection._new_conn: revisit on urllib3 2.x
+    def _new_conn(self):
+        host = self._dns_host.strip('[]')
+        try:
+            addresses = resolve_checked(host)
+        except UnicodeError:
+            raise LocationParseError(f"'{host}', label empty or too long")
+        except socket.gaierror as e:
+            raise NewConnectionError(self, f'Failed to resolve "{host}": {e}')
+
+        error: Exception = NewConnectionError(self, f'"{host}" has no address')
+        for address in addresses:
+            try:
+                return connection.create_connection(
+                    (address, self.port),
+                    self.timeout,
+                    source_address=self.source_address,
+                    socket_options=self.socket_options,
+                )
+            except TimeoutError:
+                error = ConnectTimeoutError(
+                    self,
+                    f'Connection to {self.host} timed out. '
+                    f'(connect timeout={self.timeout})',
+                )
+            except OSError as e:
+                error = NewConnectionError(
+                    self, f'Failed to establish a new connection: {e}'
+                )
+        raise error
+
+
+class CheckedHTTPSConnection(CheckedHTTPConnection, HTTPSConnection):
+    pass
+
+
+class CheckedHTTPConnectionPool(HTTPConnectionPool):
+    ConnectionCls = CheckedHTTPConnection
+
+
+class CheckedHTTPSConnectionPool(HTTPSConnectionPool):
+    ConnectionCls = CheckedHTTPSConnection
+
+
+class BlockedHostGuardAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {
+            'http': CheckedHTTPConnectionPool,
+            'https': CheckedHTTPSConnectionPool,
+        }
+
+    def send(
+        self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None
+    ):
+        proxied = select_proxy(request.url, proxies)
+        # the proxy resolves the host again: its egress rules bound what it reaches
+        if proxied and Service.url_targets_blocked_host(request.url):
+            raise BlockedCallbackHost(request.url)
+        try:
+            return super().send(request, stream, timeout, verify, cert, proxies)
+        except BlockedAddress:
+            raise BlockedCallbackHost(request.url)
 
 
 def build_content_type_header(mimetype: str, options: dict[str, str]) -> str:
@@ -157,7 +235,9 @@ class Service:
         if host.startswith('[') and host.endswith(']'):
             host = host[1:-1]
         try:
-            answers = socket.getaddrinfo(host, None)
+            resolve_checked(host)
+        except BlockedAddress:
+            return True
         except (socket.gaierror, UnicodeError):
             return False
-        return any(address_is_blocked(answer[4][0]) for answer in answers)
+        return False
