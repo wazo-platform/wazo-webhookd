@@ -5,6 +5,9 @@
 * User webhooks to addresses that are not public (e.g. private, link-local or
   shared carrier) are no longer delivered; an administrator can create such a
   subscription instead, without an owner user.
+* Creating or editing a user subscription (`/users/me/subscriptions`) now
+  answers 400 when its http callback URL's host is `localhost` or an IP address
+  that is not public; other host names are checked only at delivery.
 
 ## 26.11
 

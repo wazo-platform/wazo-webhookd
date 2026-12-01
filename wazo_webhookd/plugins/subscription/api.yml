@@ -165,7 +165,7 @@ paths:
       operationId: update_user_subscription
       parameters:
         - $ref: '#/parameters/SubscriptionUUID'
-        - $ref: '#/parameters/SubscriptionBody'
+        - $ref: '#/parameters/UserSubscriptionBody'
       tags:
         - subscriptions
         - users
@@ -174,6 +174,8 @@ paths:
           description: Details of the updated subscription
           schema:
             $ref: '#/definitions/Subscription'
+        '400':
+          $ref: '#/responses/InvalidRequest'
         '404':
           $ref: '#/responses/NotFoundError'
         '401':

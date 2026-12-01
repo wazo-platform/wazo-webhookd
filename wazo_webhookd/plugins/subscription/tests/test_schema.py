@@ -1,14 +1,20 @@
-# Copyright 2017-2024 The Wazo Authors  (see the AUTHORS file)
+# Copyright 2017-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from typing import Any
 from unittest import TestCase
+from unittest.mock import patch
 
+import pytest
 from hamcrest import assert_that, calling, equal_to, has_entry, has_key, not_, raises
 from marshmallow import ValidationError
 from werkzeug.datastructures import MultiDict
 
-from ..schema import subscription_list_params_schema, subscription_schema
+from ..schema import (
+    subscription_list_params_schema,
+    subscription_schema,
+    user_subscription_schema,
+)
 
 VALID_SUBSCRIPTION: dict[str, Any] = {
     'name': 'test',
@@ -166,6 +172,86 @@ class TestSubscriptionSchema(TestCase):
         result = subscription_schema.load(subscription)
 
         assert_that(result, has_entry('config', has_entry('method', 'post')))
+
+
+REFUSED_URLS = [
+    'http://0.0.0.0:8668/x',
+    'http://127.0.0.1/x',
+    'http://[::1]/x',
+    'http://10.0.0.1/x',
+    'http://localhost/x',
+    'http://LocalHost:9300/x',
+    'http://app.localhost/x',
+    'http://127.0.0.1/{{ event_name }}',
+    'http://127.0.0.1/{% if true %}x{% endif %}',
+]
+ACCEPTED_URLS = [
+    'http://8.8.8.8/x',
+    'http://example.com/x',
+    'http://intranet.example.com/x',
+    'http://127.1/x',
+    'http://{{ event.host }}/x',
+    'http://10.0.0.{{ event.n }}/x',
+]
+
+
+def _http_subscription(url):
+    return {
+        'name': 'test',
+        'service': 'http',
+        'events': ['test'],
+        'config': {'url': url, 'method': 'get'},
+    }
+
+
+@pytest.fixture
+def no_dns():
+    with patch('socket.getaddrinfo') as getaddrinfo:
+        yield getaddrinfo
+        getaddrinfo.assert_not_called()
+
+
+@pytest.mark.parametrize('url', REFUSED_URLS)
+def test_user_subscription_to_non_public_host_is_refused(url, no_dns):
+    with pytest.raises(ValidationError) as refused:
+        user_subscription_schema.load(_http_subscription(url))
+
+    assert refused.value.messages == {
+        'config': {
+            'url': {
+                'message': 'Callback host is not a public address',
+                'constraint_id': 'public-host',
+                'constraint': 'public address',
+            }
+        }
+    }
+
+
+@pytest.mark.parametrize('url', ACCEPTED_URLS)
+def test_user_subscription_to_public_name_or_templated_host_is_accepted(url, no_dns):
+    result = user_subscription_schema.load(_http_subscription(url))
+
+    assert result['config']['url'] == url
+
+
+def test_user_subscription_of_other_service_is_not_checked(no_dns):
+    subscription = {
+        'name': 'test',
+        'service': 'other',
+        'events': ['test'],
+        'config': {'url': 'http://127.0.0.1/x'},
+    }
+
+    result = user_subscription_schema.load(subscription)
+
+    assert result['config'] == {'url': 'http://127.0.0.1/x'}
+
+
+@pytest.mark.parametrize('url', REFUSED_URLS)
+def test_admin_subscription_to_non_public_host_is_accepted(url, no_dns):
+    result = subscription_schema.load(_http_subscription(url))
+
+    assert result['config']['url'] == url
 
 
 class TestSubscriptionListParamsSchema(TestCase):
