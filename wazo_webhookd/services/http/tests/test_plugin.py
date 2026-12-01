@@ -12,7 +12,7 @@ from requests.adapters import HTTPAdapter
 from requests.structures import CaseInsensitiveDict
 from urllib3.exceptions import LocationParseError
 
-from ...helpers import HookRetry
+from ...helpers import HookExpectedError, HookRetry
 from ..plugin import Service, build_content_type_header, parse_content_type
 
 
@@ -247,14 +247,17 @@ def test_url_without_host_is_not_blocked(url):
 def test_user_callback_to_blocked_host_is_dropped(url, resolve, network, caplog):
     _, sent = network
 
-    with caplog.at_level(logging.WARNING):
-        result = _run(_subscription(url))
+    reason = (
+        f'request to "{url}" refused, its host is a loopback or unspecified address'
+    )
 
-    assert result is None
+    with caplog.at_level(logging.WARNING), pytest.raises(HookExpectedError) as refused:
+        _run(_subscription(url))
+
+    assert refused.value.detail == {'error': reason}
     assert sent == []
     assert caplog.messages == [
-        f'Rejecting callback from user "{USER_UUID}" to url "{url}": '
-        f'request to "{url}" refused, its host is a loopback or unspecified address'
+        f'Rejecting callback from user "{USER_UUID}" to url "{url}": {reason}'
     ]
 
 
@@ -269,10 +272,9 @@ def test_user_callback_to_blocked_host_is_dropped(url, resolve, network, caplog)
 def test_prepared_url_is_checked(url, resolve, network, caplog):
     _, sent = network
 
-    with caplog.at_level(logging.WARNING):
-        result = _run(_subscription(url))
+    with caplog.at_level(logging.WARNING), pytest.raises(HookExpectedError):
+        _run(_subscription(url))
 
-    assert result is None
     assert sent == []
     assert 'Rejecting callback from user' in caplog.text
 
@@ -287,11 +289,12 @@ def test_prepared_url_host_is_the_one_urllib3_connects_to(resolve, network):
     assert result is not None
 
 
-def _assert_refused_hop_is_logged(caplog, rendered_url):
+def _assert_refused_hop_is_logged(caplog, refused, rendered_url):
     [record] = caplog.records
     owner, logged_url, refused_url = record.args
     assert (owner, logged_url) == (USER_UUID, rendered_url)
     assert refused_url != rendered_url
+    assert f'request to "{refused_url}" refused' in refused.value.detail['error']
     assert Service.url_targets_blocked_host(refused_url) is True
     assert 'localhost' not in record.getMessage()
     return refused_url
@@ -314,12 +317,11 @@ def test_redirect_to_blocked_host_is_not_followed(
     routes, sent = network
     routes['http://example.com/hook'] = (status_code, location)
 
-    with caplog.at_level(logging.WARNING):
-        result = _run(_subscription('http://example.com/hook'))
+    with caplog.at_level(logging.WARNING), pytest.raises(HookExpectedError) as refused:
+        _run(_subscription('http://example.com/hook'))
 
-    assert result is None
     assert sent == ['http://example.com/hook']
-    _assert_refused_hop_is_logged(caplog, 'http://example.com/hook')
+    _assert_refused_hop_is_logged(caplog, refused, 'http://example.com/hook')
 
 
 def test_redirect_refused_at_second_hop_is_not_followed(resolve, network, caplog):
@@ -327,14 +329,13 @@ def test_redirect_refused_at_second_hop_is_not_followed(resolve, network, caplog
     routes['http://example.com/hook'] = (302, 'http://other.example.com/next')
     routes['http://other.example.com/next'] = (307, 'http://0.0.0.0:9300/')
 
-    with caplog.at_level(logging.WARNING):
-        result = _run(_subscription('http://example.com/hook'))
+    with caplog.at_level(logging.WARNING), pytest.raises(HookExpectedError) as refused:
+        _run(_subscription('http://example.com/hook'))
 
-    assert result is None
     assert sent == ['http://example.com/hook', 'http://other.example.com/next']
-    assert _assert_refused_hop_is_logged(caplog, 'http://example.com/hook') == (
-        'http://0.0.0.0:9300/'
-    )
+    assert _assert_refused_hop_is_logged(
+        caplog, refused, 'http://example.com/hook'
+    ) == ('http://0.0.0.0:9300/')
 
 
 def test_redirect_to_allowed_target_is_followed(resolve, network):

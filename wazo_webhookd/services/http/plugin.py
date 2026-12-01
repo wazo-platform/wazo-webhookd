@@ -18,6 +18,7 @@ from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 
 from wazo_webhookd.services.helpers import (
+    HookExpectedError,
     RequestDetailsDict,
     requests_automatic_detail,
     requests_automatic_hook_retry,
@@ -149,7 +150,12 @@ class Service:
                 url,
                 e.url,
             )
-            return None
+            raise HookExpectedError(
+                {
+                    'error': f'request to "{e.url}" refused, '
+                    'its host is a loopback or unspecified address'
+                }
+            )
 
     @staticmethod
     def url_targets_blocked_host(url: str) -> bool:

@@ -815,14 +815,27 @@ class TestHTTPCallback(BaseIntegrationTest):
             },
         )
 
-    def _assert_delivered_once(self, subscription):
+    def _assert_refused_once(self, subscription):
         webhookd = self.make_webhookd(MASTER_TOKEN, subscription['owner_tenant_uuid'])
 
-        def delivered():
+        def refused():
             logs = webhookd.subscriptions.get_logs(subscription['uuid'])
-            assert_that(logs['total'], equal_to(1))
+            assert_that(
+                logs['items'],
+                contains_exactly(
+                    has_entries(
+                        status='error',
+                        attempts=1,
+                        detail=has_entries(
+                            error=contains_string(
+                                'request to "http://0.0.0.0:9300/1.0/sentinel'
+                            )
+                        ),
+                    )
+                ),
+            )
 
-        until.assert_(delivered, timeout=10, interval=0.5)
+        until.assert_(refused, timeout=10, interval=0.5)
 
     @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
     @subscription(TEST_USER_SUBSCRIPTION_UNSPECIFIED_SENTINEL)
@@ -838,7 +851,7 @@ class TestHTTPCallback(BaseIntegrationTest):
             timeout=10,
             interval=0.5,
         )
-        self._assert_delivered_once(sentinel_subscription)
+        self._assert_refused_once(sentinel_subscription)
         assert_that(self.sentinel.called(), is_(False))
 
     @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
@@ -870,7 +883,7 @@ class TestHTTPCallback(BaseIntegrationTest):
             timeout=10,
             interval=0.5,
         )
-        self._assert_delivered_once(redirect_subscription)
+        self._assert_refused_once(redirect_subscription)
         self.third_party.verify(
             request={'method': 'POST', 'path': '/redirect-to-sentinel'},
             count=1,
