@@ -1,5 +1,11 @@
 # Changelog
 
+## 26.12
+
+* User webhooks to addresses that are not public (e.g. private, link-local or
+  shared carrier) are no longer delivered; an administrator can create such a
+  subscription instead, without an owner user.
+
 ## 26.11
 
 * The deprecated bus consumer methods `subscribe_to_event_names` and

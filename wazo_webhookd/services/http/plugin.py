@@ -74,7 +74,7 @@ def address_is_blocked(address: str | int) -> bool:
     ip = ipaddress.ip_address(address)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return ip.is_loopback or ip.is_unspecified
+    return not ip.is_global
 
 
 def build_content_type_header(mimetype: str, options: dict[str, str]) -> str:
@@ -138,11 +138,11 @@ class Service:
                     r.raise_for_status()  # type: ignore
                     return requests_automatic_detail(r)
         except BlockedCallbackHost as e:
-            # some services only listen on loopback and should not be accessible to users
+            # user callbacks must not reach the stack's own or private networks
             raise HookExpectedError(
                 {
                     'error': f'request to "{e.url}" refused, '
-                    'its host is a loopback or unspecified address'
+                    'its host is not a public address'
                 }
             )
 
