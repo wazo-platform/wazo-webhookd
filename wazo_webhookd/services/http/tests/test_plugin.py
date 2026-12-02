@@ -438,6 +438,21 @@ def test_subscription_without_owner_user_is_checked_too(resolve, network):
     assert sent == ['http://example.com/hook']
 
 
+def test_task_queued_without_allowed_hosts_is_still_checked(resolve, network):
+    _, sent = network
+    config = cast(WebhookdConfigDict, {})
+    event = {'name': 'trigger', 'data': {}, 'origin_uuid': WAZO_UUID}
+
+    with pytest.raises(HookExpectedError):
+        Service.run(Mock(), config, _subscription('http://127.0.0.1/x'), event)
+    result = Service.run(
+        Mock(), config, _subscription('http://example.com/hook'), event
+    )
+
+    assert sent == ['http://example.com/hook']
+    assert result is not None
+
+
 def test_unresolved_host_is_retried(resolve, connect, network):
     _, sent = network
 

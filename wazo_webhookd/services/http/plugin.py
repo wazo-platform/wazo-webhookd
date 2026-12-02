@@ -95,7 +95,8 @@ class AllowedHosts:
 
     @classmethod
     def from_config(cls, config: WebhookdConfigDict) -> AllowedHosts:
-        return cls(config['http_callback_allowed_hosts'])
+        # tasks queued before 26.12 carry a config without this key
+        return cls(config.get('http_callback_allowed_hosts', []))
 
     def allows_name(self, host: str) -> bool:
         return _normalized_name(host) in self._names
