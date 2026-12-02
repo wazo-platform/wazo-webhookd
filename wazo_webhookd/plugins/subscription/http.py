@@ -80,6 +80,7 @@ class SubscriptionsResource(SubscriptionsAuthResource):
     @required_acl('webhookd.subscriptions.create')
     def post(self) -> tuple[SubscriptionDict, int]:
         subscription = subscription_schema.load(request.json)
+        validate_callback_host(subscription, self._allowed_hosts)
         subscription['owner_tenant_uuid'] = Tenant.autodetect().uuid
         return subscription_schema.dump(self._service.create(subscription)), 201
 
@@ -93,6 +94,7 @@ class SubscriptionResource(SubscriptionsAuthResource):
     @required_acl('webhookd.subscriptions.{subscription_uuid}.update')
     def put(self, subscription_uuid: str) -> SubscriptionDict:
         subscription = subscription_schema.load(request.json)
+        validate_callback_host(subscription, self._allowed_hosts)
         subscription['owner_tenant_uuid'] = Tenant.autodetect().uuid
         subscription = self._service.update(
             subscription_uuid, subscription, self.visible_tenants()

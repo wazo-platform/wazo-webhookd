@@ -374,14 +374,15 @@ class TestCreateSubscriptions(BaseIntegrationTest):
             has_entry('items', has_item(has_entry('owner_tenant_uuid', MASTER_TENANT))),
         )
 
-    def test_when_create_http_subscription_to_loopback_host_then_created(self):
+    def test_when_create_http_subscription_to_loopback_host_then_400(self):
         webhookd = self.make_webhookd(MASTER_TOKEN)
 
-        response = webhookd.subscriptions.create(LOOPBACK_SUBSCRIPTION)
-        webhookd.subscriptions.delete(response['uuid'])
-
         assert_that(
-            response, has_entry('config', has_entry('url', 'http://127.0.0.1/x'))
+            calling(webhookd.subscriptions.create).with_args(LOOPBACK_SUBSCRIPTION),
+            raises(
+                WebhookdError,
+                has_properties(status_code=400, details=NOT_PUBLIC_HOST_DETAILS),
+            ),
         )
 
     def given_metadata_when_create_subscription_then_metadata_are_attached(self):
@@ -519,6 +520,22 @@ class TestEditSubscriptions(BaseIntegrationTest):
                 SOME_SUBSCRIPTION_UUID, INVALID_SUBSCRIPTION
             ),
             raises(WebhookdError, has_property('status_code', 400)),
+        )
+
+    @subscription(TEST_SUBSCRIPTION)
+    def test_given_one_subscription_when_edit_to_loopback_host_then_400(
+        self, subscription_
+    ):
+        webhookd = self.make_webhookd(MASTER_TOKEN)
+
+        assert_that(
+            calling(webhookd.subscriptions.update).with_args(
+                subscription_['uuid'], LOOPBACK_SUBSCRIPTION
+            ),
+            raises(
+                WebhookdError,
+                has_properties(status_code=400, details=NOT_PUBLIC_HOST_DETAILS),
+            ),
         )
 
     @subscription(TEST_SUBSCRIPTION)

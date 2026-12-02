@@ -141,22 +141,6 @@ TEST_SUBSCRIPTION_PRIVATE_HOST = {
     'events': ['trigger'],
     'events_user_uuid': ALICE_USER_UUID,
 }
-TEST_USER_SUBSCRIPTION_LOCALHOST_SENTINEL = {
-    'name': 'localhost',
-    'service': 'http',
-    'config': {'url': 'http://localhost:9300/1.0/sentinel', 'method': 'post'},
-    'events': ['trigger'],
-    'owner_user_uuid': ALICE_USER_UUID,
-    'events_user_uuid': ALICE_USER_UUID,
-}
-TEST_USER_SUBSCRIPTION_UNSPECIFIED_SENTINEL = {
-    'name': 'unspecified',
-    'service': 'http',
-    'config': {'url': 'http://0.0.0.0:9300/1.0/sentinel', 'method': 'post'},
-    'events': ['trigger'],
-    'owner_user_uuid': ALICE_USER_UUID,
-    'events_user_uuid': ALICE_USER_UUID,
-}
 TEST_USER_SUBSCRIPTION_PRIVATE_HOST = {
     'name': 'private host',
     'service': 'http',
@@ -773,40 +757,6 @@ class TestHTTPCallback(BaseIntegrationTest):
             interval=0.5,
         )
 
-    @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
-    @subscription(TEST_USER_SUBSCRIPTION_LOCALHOST_SENTINEL)
-    def test_given_http_user_subscription_to_localhost_when_bus_event_then_callback_not_called(
-        self, control_subscription, sentinel_subscription
-    ):
-        # sentinel should not be triggered
-        self.bus.publish(
-            trigger_event(),
-            routing_key=SOME_ROUTING_KEY,
-            headers={
-                'name': TRIGGER_EVENT_NAME,
-                f'user_uuid:{ALICE_USER_UUID}': True,
-            },
-        )
-        # trigger control webhook
-        self.bus.publish(
-            event(name=ANOTHER_TRIGGER_EVENT_NAME),
-            routing_key=SOME_ROUTING_KEY,
-            headers={
-                'name': ANOTHER_TRIGGER_EVENT_NAME,
-                'tenant_uuid': USERS_TENANT,
-                f'user_uuid:{ALICE_USER_UUID}': True,
-            },
-        )
-
-        until.assert_(
-            self.make_third_party_verify_callback(
-                request={'method': 'GET', 'path': '/test'}, count=1, exact=True
-            ),
-            timeout=10,
-            interval=0.5,
-        )
-        assert_that(self.sentinel.called(), is_(False))
-
     def _publish_trigger_and_control_events(self):
         self.bus.publish(
             trigger_event(),
@@ -845,25 +795,6 @@ class TestHTTPCallback(BaseIntegrationTest):
             )
 
         until.assert_(refused, timeout=10, interval=0.5)
-
-    @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
-    @subscription(TEST_USER_SUBSCRIPTION_UNSPECIFIED_SENTINEL)
-    def test_given_http_user_subscription_to_unspecified_host_then_sentinel_not_called(
-        self, control_subscription, sentinel_subscription
-    ):
-        self._publish_trigger_and_control_events()
-
-        until.assert_(
-            self.make_third_party_verify_callback(
-                request={'method': 'GET', 'path': '/test'}, count=1, exact=True
-            ),
-            timeout=10,
-            interval=0.5,
-        )
-        self._assert_refused_once(
-            sentinel_subscription, 'http://0.0.0.0:9300/1.0/sentinel'
-        )
-        assert_that(self.sentinel.called(), is_(False))
 
     @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
     @subscription(TEST_USER_SUBSCRIPTION_PRIVATE_HOST)
