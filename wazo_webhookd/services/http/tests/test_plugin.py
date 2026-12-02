@@ -422,21 +422,16 @@ def test_user_callback_to_public_host_is_sent(resolve, network):
     assert result['response_status_code'] == 200
 
 
-def test_system_subscription_is_not_checked(resolve, network):
+def test_subscription_without_owner_user_is_checked_too(resolve, network):
     routes, sent = network
     routes['http://example.com/hook'] = (302, 'http://127.0.0.1/')
 
-    direct = _run(_subscription('http://0.0.0.0:8668/x', owner_user_uuid=None))
-    redirected = _run(_subscription('http://example.com/hook', owner_user_uuid=None))
+    with pytest.raises(HookExpectedError):
+        _run(_subscription('http://0.0.0.0:8668/x', owner_user_uuid=None))
+    with pytest.raises(HookExpectedError):
+        _run(_subscription('http://example.com/hook', owner_user_uuid=None))
 
-    resolve.assert_not_called()
-    assert sent == [
-        'http://0.0.0.0:8668/x',
-        'http://example.com/hook',
-        'http://127.0.0.1/',
-    ]
-    assert direct is not None
-    assert redirected is not None
+    assert sent == ['http://example.com/hook']
 
 
 def test_unresolved_host_is_retried(resolve, connect, network):

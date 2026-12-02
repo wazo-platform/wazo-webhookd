@@ -129,15 +129,15 @@ TEST_SUBSCRIPTION_FILTER_USER_ALICE = {
     'events_user_uuid': ALICE_USER_UUID,
 }
 TEST_SUBSCRIPTION_SENTINEL = {
-    'name': 'localhost',
+    'name': 'sentinel',
     'service': 'http',
-    'config': {'url': 'http://localhost:9300/1.0/sentinel', 'method': 'post'},
+    'config': {'url': 'http://webhookd:9300/1.0/sentinel', 'method': 'post'},
     'events': ['trigger'],
 }
-TEST_SUBSCRIPTION_LOCALHOST_SENTINEL = {
-    'name': 'localhost',
+TEST_SUBSCRIPTION_PRIVATE_HOST = {
+    'name': 'private host',
     'service': 'http',
-    'config': {'url': 'http://localhost:9300/1.0/sentinel', 'method': 'post'},
+    'config': {'url': 'http://lan-http:1080/private-host', 'method': 'post'},
     'events': ['trigger'],
     'events_user_uuid': ALICE_USER_UUID,
 }
@@ -904,20 +904,28 @@ class TestHTTPCallback(BaseIntegrationTest):
             interval=0.5,
         )
 
-    @subscription(TEST_SUBSCRIPTION_LOCALHOST_SENTINEL)
-    def test_given_http_subscription_to_localhost_when_bus_event_then_callback_called(
-        self, subscription
+    @subscription(TEST_SUBSCRIPTION_ANOTHER_TRIGGER)
+    @subscription(TEST_SUBSCRIPTION_PRIVATE_HOST)
+    def test_given_http_subscription_to_private_host_then_third_party_not_called(
+        self, control_subscription, private_host_subscription
     ):
-        self.bus.publish(
-            trigger_event(),
-            routing_key=SOME_ROUTING_KEY,
-            headers={
-                'name': TRIGGER_EVENT_NAME,
-                f'user_uuid:{ALICE_USER_UUID}': True,
-            },
-        )
+        self._publish_trigger_and_control_events()
 
-        until.true(self.sentinel.called, timeout=10, interval=0.5)
+        until.assert_(
+            self.make_third_party_verify_callback(
+                request={'method': 'GET', 'path': '/test'}, count=1, exact=True
+            ),
+            timeout=10,
+            interval=0.5,
+        )
+        self._assert_refused_once(
+            private_host_subscription, 'http://lan-http:1080/private-host'
+        )
+        self.third_party.verify(
+            request={'method': 'POST', 'path': '/private-host'},
+            count=0,
+            exact=True,
+        )
 
     @subscription(TEST_SUBSCRIPTION_FILTER_WAZO_UUID)
     def test_given_http_subscription_with_wazo_uuid_when_bus_events_only_callback_when_wazo_uuid_match(  # noqa: E501

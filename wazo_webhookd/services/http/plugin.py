@@ -260,10 +260,9 @@ class Service:
 
         try:
             with requests_automatic_hook_retry(task), requests.Session() as session:
-                if subscription['owner_user_uuid']:
-                    guard = BlockedHostGuardAdapter(AllowedHosts.from_config(config))
-                    session.mount('http://', guard)
-                    session.mount('https://', guard)
+                guard = BlockedHostGuardAdapter(AllowedHosts.from_config(config))
+                session.mount('http://', guard)
+                session.mount('https://', guard)
                 with session.request(
                     options['method'],
                     url,
@@ -275,7 +274,7 @@ class Service:
                     r.raise_for_status()  # type: ignore
                     return requests_automatic_detail(r)
         except BlockedCallbackHost as e:
-            # user callbacks must not reach the stack's own or private networks
+            # only the hosts the operator lists may reach the stack's own or private networks
             raise HookExpectedError(
                 {
                     'error': f'request to "{e.url}" refused, '
