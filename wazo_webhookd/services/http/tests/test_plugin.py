@@ -15,7 +15,8 @@ import pytest
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.exceptions import LocationParseError
 
-from ....types import WebhookdConfigDict
+from wazo_webhookd.types import WebhookdConfigDict
+
 from ...helpers import HookExpectedError, HookRetry
 from ..plugin import (
     AllowedHosts,

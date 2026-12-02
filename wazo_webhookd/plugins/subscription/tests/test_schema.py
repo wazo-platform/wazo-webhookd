@@ -10,7 +10,8 @@ from hamcrest import assert_that, calling, equal_to, has_entry, has_key, not_, r
 from marshmallow import ValidationError
 from werkzeug.datastructures import MultiDict
 
-from ....services.http.plugin import AllowedHosts
+from wazo_webhookd.services.http.plugin import AllowedHosts
+
 from ..schema import (
     subscription_list_params_schema,
     subscription_schema,
