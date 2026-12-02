@@ -2,12 +2,17 @@
 
 ## 26.12
 
-* User webhooks to addresses that are not public (e.g. private, link-local or
-  shared carrier) are no longer delivered; an administrator can create such a
-  subscription instead, without an owner user.
-* Creating or editing a user subscription (`/users/me/subscriptions`) now
-  answers 400 when its http callback URL's host is `localhost` or an IP address
-  that is not public; other host names are checked only at delivery.
+* Webhooks to addresses that are not public (e.g. private, link-local or shared
+  carrier) or that belong to the stack itself are no longer delivered, whoever
+  owns the subscription, unless the host is listed in the new
+  `http_callback_allowed_hosts` option.
+* Creating or editing a subscription (`/subscriptions` and
+  `/users/me/subscriptions`) now answers 400 when its http callback URL's host
+  is `localhost` or an IP address that is not public and not listed; other host
+  names are checked only at delivery.
+* New `http_callback_allowed_hosts` option: IP addresses, CIDR ranges and exact
+  host names that http callbacks may reach although they are not public
+  addresses.
 
 ## 26.11
 

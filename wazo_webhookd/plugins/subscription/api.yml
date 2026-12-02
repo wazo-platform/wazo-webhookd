@@ -304,7 +304,10 @@ definitions:
     properties:
       url:
         type: string
-        description: Jinja2 template, where variables come from the event triggering the webhook. For more details, see https://wazo-platform.org/uc-doc/api_sdk/rest_api/webhookd/templates
+        description: >
+          Jinja2 template, where variables come from the event triggering the webhook. For more details, see https://wazo-platform.org/uc-doc/api_sdk/rest_api/webhookd/templates.
+          Callbacks to hosts that are not public addresses (e.g. loopback, private, link-local) or that belong to the stack itself are refused, unless the stack administrator allows them.
+          Creating or editing a subscription whose host is `localhost` or such an IP address answers 400; other host names are checked when the webhook is triggered.
       method:
         type: string
         enum:

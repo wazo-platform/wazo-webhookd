@@ -10,10 +10,12 @@ from hamcrest import assert_that, calling, equal_to, has_entry, has_key, not_, r
 from marshmallow import ValidationError
 from werkzeug.datastructures import MultiDict
 
+from wazo_webhookd.services.http.plugin import AllowedHosts
+
 from ..schema import (
     subscription_list_params_schema,
     subscription_schema,
-    user_subscription_schema,
+    validate_callback_host,
 )
 
 VALID_SUBSCRIPTION: dict[str, Any] = {
@@ -193,6 +195,20 @@ ACCEPTED_URLS = [
     'http://{{ event.host }}/x',
     'http://10.0.0.{{ event.n }}/x',
 ]
+NOTHING_ALLOWED = AllowedHosts([])
+LISTED = AllowedHosts(['10.0.0.0/24', 'fd00::/64', 'LocalHost.', 'lan.example.com'])
+LISTED_URLS = [
+    'http://10.0.0.1/x',
+    'http://[fd00::1]/x',
+    'http://localhost/x',
+    'http://LAN.example.com./x',
+]
+UNLISTED_URLS = [
+    'http://10.0.1.1/x',
+    'http://[fd00:0:0:1::1]/x',
+    'http://app.localhost/x',
+    'http://127.0.0.1/x',
+]
 
 
 def _http_subscription(url):
@@ -211,10 +227,9 @@ def no_dns():
         getaddrinfo.assert_not_called()
 
 
-@pytest.mark.parametrize('url', REFUSED_URLS)
-def test_user_subscription_to_non_public_host_is_refused(url, no_dns):
+def _assert_refused(subscription, allowed_hosts):
     with pytest.raises(ValidationError) as refused:
-        user_subscription_schema.load(_http_subscription(url))
+        validate_callback_host(subscription, allowed_hosts)
 
     assert refused.value.messages == {
         'config': {
@@ -227,31 +242,41 @@ def test_user_subscription_to_non_public_host_is_refused(url, no_dns):
     }
 
 
-@pytest.mark.parametrize('url', ACCEPTED_URLS)
-def test_user_subscription_to_public_name_or_templated_host_is_accepted(url, no_dns):
-    result = user_subscription_schema.load(_http_subscription(url))
-
-    assert result['config']['url'] == url
-
-
-def test_user_subscription_of_other_service_is_not_checked(no_dns):
-    subscription = {
-        'name': 'test',
-        'service': 'other',
-        'events': ['test'],
-        'config': {'url': 'http://127.0.0.1/x'},
-    }
-
-    result = user_subscription_schema.load(subscription)
-
-    assert result['config'] == {'url': 'http://127.0.0.1/x'}
-
-
 @pytest.mark.parametrize('url', REFUSED_URLS)
-def test_admin_subscription_to_non_public_host_is_accepted(url, no_dns):
-    result = subscription_schema.load(_http_subscription(url))
+def test_callback_to_non_public_host_is_refused(url, no_dns):
+    _assert_refused(_http_subscription(url), NOTHING_ALLOWED)
 
-    assert result['config']['url'] == url
+
+@pytest.mark.parametrize('url', ACCEPTED_URLS)
+def test_callback_to_public_name_or_templated_host_is_accepted(url, no_dns):
+    validate_callback_host(_http_subscription(url), NOTHING_ALLOWED)
+
+
+def test_subscription_of_other_service_is_not_checked(no_dns):
+    subscription = {'service': 'other', 'config': {'url': 'http://127.0.0.1/x'}}
+
+    validate_callback_host(subscription, NOTHING_ALLOWED)
+
+
+@pytest.mark.parametrize('url', LISTED_URLS)
+def test_callback_to_listed_host_is_accepted(url, no_dns):
+    validate_callback_host(_http_subscription(url), LISTED)
+
+
+@pytest.mark.parametrize('url', UNLISTED_URLS)
+def test_callback_to_unlisted_non_public_host_is_refused(url, no_dns):
+    _assert_refused(_http_subscription(url), LISTED)
+
+
+@pytest.mark.parametrize('entry', ['127.0.0.0/8', '127.0.0.1', '::1'])
+@pytest.mark.parametrize('url', ['http://localhost:9300/x', 'http://app.localhost/x'])
+def test_callback_to_localhost_is_accepted_when_loopback_is_listed(url, entry, no_dns):
+    validate_callback_host(_http_subscription(url), AllowedHosts([entry]))
+
+
+@pytest.mark.parametrize('entry', ['127.0.0.2', '::2', '10.0.0.0/8'])
+def test_callback_to_localhost_is_refused_when_loopback_is_not_listed(entry, no_dns):
+    _assert_refused(_http_subscription('http://localhost/x'), AllowedHosts([entry]))
 
 
 class TestSubscriptionListParamsSchema(TestCase):

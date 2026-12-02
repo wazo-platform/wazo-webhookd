@@ -112,6 +112,7 @@ class WebhookdConfigDict(TypedDict):
     db_uri: str
     hook_max_attempts: int
     hook_http_retry_countdown_factor: int
+    http_callback_allowed_hosts: list[str]
     rest_api: RestApiConfigDict
     enabled_celery_tasks: EnabledCeleryTasksConfigDict
     enabled_plugins: EnabledPluginConfigDict

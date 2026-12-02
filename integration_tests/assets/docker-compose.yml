@@ -13,6 +13,10 @@ services:
     image: jamesdbloom/mockserver:mockserver-5.7.0
     ports:
       - "1080"
+    networks:
+      default:
+        aliases:
+          - lan-http
 
   api.push.apple.com:
     image: nginx

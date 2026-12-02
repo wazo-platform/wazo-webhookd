@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import socket
+from collections.abc import Iterable
 from email.message import Message
+from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
+import netifaces
 import requests
 from celery import Task
 from jinja2.sandbox import SandboxedEnvironment
@@ -35,6 +39,8 @@ if TYPE_CHECKING:
     from ...database.models import Subscription
     from ...types import ServicePluginDependencyDict
 
+logger = logging.getLogger(__name__)
+
 
 class RequestTimeouts(NamedTuple):
     """Timeouts for requests in seconds."""
@@ -44,6 +50,9 @@ class RequestTimeouts(NamedTuple):
 
 
 REQUEST_TIMEOUTS = RequestTimeouts(connect=5, read=15)
+
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 def parse_content_type(content_type: str) -> tuple[str, dict[str, str]]:
@@ -74,27 +83,84 @@ class BlockedAddress(Exception):
     pass
 
 
-def address_is_blocked(address: str | int) -> bool:
+class AllowedHosts:
+    def __init__(self, entries: Iterable[str]) -> None:
+        self._networks: list[IPNetwork] = []
+        self._names: set[str] = set()
+        for entry in entries:
+            try:
+                self._networks.append(ipaddress.ip_network(entry))
+            except ValueError:
+                self._names.add(_normalized_name(entry))
+
+    @classmethod
+    def from_config(cls, config: WebhookdConfigDict) -> AllowedHosts:
+        # tasks queued before 26.12 carry a config without this key
+        return cls(config.get('http_callback_allowed_hosts', []))
+
+    def allows_name(self, host: str) -> bool:
+        return _normalized_name(host) in self._names
+
+    def allows_address(self, ip: IPAddress) -> bool:
+        return any(ip in network for network in self._networks)
+
+    def warn_unreadable_entries(self) -> None:
+        for name in sorted(self._names):
+            if '/' in name or ':' in name:
+                logger.warning(
+                    'http_callback_allowed_hosts: "%s" is neither an IP address, '
+                    'a CIDR range nor a host name; it will never match',
+                    name,
+                )
+
+
+def _normalized_name(name: str) -> str:
+    return name.lower().rstrip('.')
+
+
+def address_is_blocked(address: str | int, allowed_hosts: AllowedHosts) -> bool:
     ip = ipaddress.ip_address(address)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return not ip.is_global
+    if allowed_hosts.allows_address(ip):
+        return False
+    if not ip.is_global:
+        return True
+    # the stack reaches its own addresses locally, behind no firewall
+    return ip in own_addresses()
 
 
-def resolve_checked(host: str) -> list[str]:
+def own_addresses() -> set[IPAddress]:
+    addresses: set[IPAddress] = set()
+    for interface in netifaces.interfaces():
+        entries = netifaces.ifaddresses(interface)
+        for family in (netifaces.AF_INET, netifaces.AF_INET6):
+            for entry in entries.get(family, []):
+                address = entry['addr'].split('%')[0]
+                addresses.add(ipaddress.ip_address(address))
+    return addresses
+
+
+def resolve_checked(host: str, allowed_hosts: AllowedHosts) -> list[str]:
     answers = socket.getaddrinfo(host, None)
     addresses = list(dict.fromkeys(str(answer[4][0]) for answer in answers))
-    if any(address_is_blocked(address) for address in addresses):
+    if allowed_hosts.allows_name(host):
+        return addresses
+    if any(address_is_blocked(address, allowed_hosts) for address in addresses):
         raise BlockedAddress(host)
     return addresses
 
 
 class CheckedHTTPConnection(HTTPConnection):
+    def __init__(self, *args, allowed_hosts: AllowedHosts, **kwargs) -> None:
+        self.allowed_hosts = allowed_hosts
+        super().__init__(*args, **kwargs)
+
     # overrides urllib3 1.26 private HTTPConnection._new_conn: revisit on urllib3 2.x
     def _new_conn(self):
         host = self._dns_host.strip('[]')
         try:
-            addresses = resolve_checked(host)
+            addresses = resolve_checked(host, self.allowed_hosts)
         except UnicodeError:
             raise LocationParseError(f"'{host}', label empty or too long")
         except socket.gaierror as e:
@@ -135,11 +201,20 @@ class CheckedHTTPSConnectionPool(HTTPSConnectionPool):
 
 
 class BlockedHostGuardAdapter(HTTPAdapter):
+    def __init__(self, allowed_hosts: AllowedHosts) -> None:
+        self.allowed_hosts = allowed_hosts
+        super().__init__()
+
     def init_poolmanager(self, *args, **kwargs):
         super().init_poolmanager(*args, **kwargs)
+        # urllib3 pools pass their extra keyword arguments to the connection
         self.poolmanager.pool_classes_by_scheme = {
-            'http': CheckedHTTPConnectionPool,
-            'https': CheckedHTTPSConnectionPool,
+            'http': partial(
+                CheckedHTTPConnectionPool, allowed_hosts=self.allowed_hosts
+            ),
+            'https': partial(
+                CheckedHTTPSConnectionPool, allowed_hosts=self.allowed_hosts
+            ),
         }
 
     def send(
@@ -147,7 +222,9 @@ class BlockedHostGuardAdapter(HTTPAdapter):
     ):
         proxied = select_proxy(request.url, proxies)
         # the proxy resolves the host again: its egress rules bound what it reaches
-        if proxied and Service.url_targets_blocked_host(request.url):
+        if proxied and Service.url_targets_blocked_host(
+            request.url, self.allowed_hosts
+        ):
             raise BlockedCallbackHost(request.url)
         try:
             return super().send(request, stream, timeout, verify, cert, proxies)
@@ -201,10 +278,9 @@ class Service:
 
         try:
             with requests_automatic_hook_retry(task), requests.Session() as session:
-                if subscription['owner_user_uuid']:
-                    guard = BlockedHostGuardAdapter()
-                    session.mount('http://', guard)
-                    session.mount('https://', guard)
+                guard = BlockedHostGuardAdapter(AllowedHosts.from_config(config))
+                session.mount('http://', guard)
+                session.mount('https://', guard)
                 with session.request(
                     options['method'],
                     url,
@@ -216,7 +292,7 @@ class Service:
                     r.raise_for_status()  # type: ignore
                     return requests_automatic_detail(r)
         except BlockedCallbackHost as e:
-            # user callbacks must not reach the stack's own or private networks
+            # only the hosts the operator lists may reach the stack's own or private networks
             raise HookExpectedError(
                 {
                     'error': f'request to "{e.url}" refused, '
@@ -225,7 +301,7 @@ class Service:
             )
 
     @staticmethod
-    def url_targets_blocked_host(url: str) -> bool:
+    def url_targets_blocked_host(url: str, allowed_hosts: AllowedHosts) -> bool:
         try:
             host = parse_url(url).host
         except LocationParseError:
@@ -234,8 +310,11 @@ class Service:
             return False
         if host.startswith('[') and host.endswith(']'):
             host = host[1:-1]
+        # trusted without a lookup: behind a proxy, webhookd may not resolve internal names
+        if allowed_hosts.allows_name(host):
+            return False
         try:
-            resolve_checked(host)
+            resolve_checked(host, allowed_hosts)
         except BlockedAddress:
             return True
         except (socket.gaierror, UnicodeError):

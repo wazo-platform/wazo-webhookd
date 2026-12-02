@@ -7,14 +7,25 @@ import ipaddress
 import re
 import socket
 import ssl
+from typing import cast
 from unittest.mock import Mock, patch
 
+import netifaces
 import pytest
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.exceptions import LocationParseError
 
+from wazo_webhookd.types import WebhookdConfigDict
+
 from ...helpers import HookExpectedError, HookRetry
-from ..plugin import Service, build_content_type_header, parse_content_type
+from ..plugin import (
+    AllowedHosts,
+    Service,
+    address_is_blocked,
+    build_content_type_header,
+    own_addresses,
+    parse_content_type,
+)
 
 
 def test_build_content_type_header_with_single_option():
@@ -93,6 +104,7 @@ def test_parse_content_type(header, expected):
 GETADDRINFO = 'wazo_webhookd.services.http.plugin.socket.getaddrinfo'
 CREATE_CONNECTION = 'wazo_webhookd.services.http.plugin.connection.create_connection'
 TLS_WRAP = 'urllib3.connection.ssl_wrap_socket'
+NOTHING_ALLOWED = AllowedHosts([])
 USER_UUID = '00000000-0000-4000-8000-000000000001'
 WAZO_UUID = '00000000-0000-4000-8000-000000000002'
 BLOCKED_HOSTS = [
@@ -219,9 +231,12 @@ def _subscription(url, owner_user_uuid=USER_UUID, method='post'):
     }
 
 
-def _run(subscription):
+def _run(subscription, allowed_hosts=()):
+    config = cast(
+        WebhookdConfigDict, {'http_callback_allowed_hosts': list(allowed_hosts)}
+    )
     event = {'name': 'trigger', 'data': {}, 'origin_uuid': WAZO_UUID}
-    return Service.run(Mock(), Mock(), subscription, event)
+    return Service.run(Mock(), config, subscription, event)
 
 
 @pytest.mark.parametrize('url,host,addresses', BLOCKED_HOSTS)
@@ -230,7 +245,7 @@ def test_url_targets_blocked_host(url, host, addresses):
         GETADDRINFO,
         return_value=_answer(addresses),
     ) as getaddrinfo:
-        assert Service.url_targets_blocked_host(url) is True
+        assert Service.url_targets_blocked_host(url, NOTHING_ALLOWED) is True
     getaddrinfo.assert_called_once_with(host, None)
 
 
@@ -240,7 +255,7 @@ def test_url_targets_allowed_host(url, host, addresses):
         GETADDRINFO,
         return_value=_answer(addresses),
     ) as getaddrinfo:
-        assert Service.url_targets_blocked_host(url) is False
+        assert Service.url_targets_blocked_host(url, NOTHING_ALLOWED) is False
     getaddrinfo.assert_called_once_with(host, None)
 
 
@@ -258,7 +273,10 @@ def test_multi_record_with_one_non_public_record_is_blocked(addresses):
         GETADDRINFO,
         return_value=_answer(addresses),
     ):
-        assert Service.url_targets_blocked_host('http://example.com/') is True
+        assert (
+            Service.url_targets_blocked_host('http://example.com/', NOTHING_ALLOWED)
+            is True
+        )
 
 
 @pytest.mark.parametrize(
@@ -272,7 +290,10 @@ def test_ipv4_mapped_is_unwrapped(address):
             return_value=_answer([address]),
         ),
     ):
-        assert Service.url_targets_blocked_host('http://example.com/') is True
+        assert (
+            Service.url_targets_blocked_host('http://example.com/', NOTHING_ALLOWED)
+            is True
+        )
 
 
 @pytest.mark.parametrize(
@@ -280,14 +301,14 @@ def test_ipv4_mapped_is_unwrapped(address):
 )
 def test_unparsable_url_is_not_blocked(url):
     with patch(GETADDRINFO) as getaddrinfo:
-        assert Service.url_targets_blocked_host(url) is False
+        assert Service.url_targets_blocked_host(url, NOTHING_ALLOWED) is False
     getaddrinfo.assert_not_called()
 
 
 @pytest.mark.parametrize('url', ['http:///x', '/relative', ''])
 def test_url_without_host_is_not_blocked(url):
     with patch(GETADDRINFO) as getaddrinfo:
-        assert Service.url_targets_blocked_host(url) is False
+        assert Service.url_targets_blocked_host(url, NOTHING_ALLOWED) is False
     getaddrinfo.assert_not_called()
 
 
@@ -368,7 +389,7 @@ def test_redirect_to_blocked_host_is_not_followed(
     assert sent == ['http://example.com/hook']
     refused_url = _refused_url(refused)
     assert refused_url != 'http://example.com/hook'
-    assert Service.url_targets_blocked_host(refused_url) is True
+    assert Service.url_targets_blocked_host(refused_url, NOTHING_ALLOWED) is True
 
 
 def test_redirect_refused_at_second_hop_is_not_followed(resolve, network):
@@ -405,21 +426,31 @@ def test_user_callback_to_public_host_is_sent(resolve, network):
     assert result['response_status_code'] == 200
 
 
-def test_system_subscription_is_not_checked(resolve, network):
+def test_subscription_without_owner_user_is_checked_too(resolve, network):
     routes, sent = network
     routes['http://example.com/hook'] = (302, 'http://127.0.0.1/')
 
-    direct = _run(_subscription('http://0.0.0.0:8668/x', owner_user_uuid=None))
-    redirected = _run(_subscription('http://example.com/hook', owner_user_uuid=None))
+    with pytest.raises(HookExpectedError):
+        _run(_subscription('http://0.0.0.0:8668/x', owner_user_uuid=None))
+    with pytest.raises(HookExpectedError):
+        _run(_subscription('http://example.com/hook', owner_user_uuid=None))
 
-    resolve.assert_not_called()
-    assert sent == [
-        'http://0.0.0.0:8668/x',
-        'http://example.com/hook',
-        'http://127.0.0.1/',
-    ]
-    assert direct is not None
-    assert redirected is not None
+    assert sent == ['http://example.com/hook']
+
+
+def test_task_queued_without_allowed_hosts_is_still_checked(resolve, network):
+    _, sent = network
+    config = cast(WebhookdConfigDict, {})
+    event = {'name': 'trigger', 'data': {}, 'origin_uuid': WAZO_UUID}
+
+    with pytest.raises(HookExpectedError):
+        Service.run(Mock(), config, _subscription('http://127.0.0.1/x'), event)
+    result = Service.run(
+        Mock(), config, _subscription('http://example.com/hook'), event
+    )
+
+    assert sent == ['http://example.com/hook']
+    assert result is not None
 
 
 def test_unresolved_host_is_retried(resolve, connect, network):
@@ -516,3 +547,202 @@ def test_proxied_request_connects_to_the_proxy(resolve, connect, network, monkey
         _run(_subscription('http://127.0.0.1/hook'))
 
     assert _connected(connect) == [('proxy.example.com', 3128)]
+
+
+LAN_ANSWERS = {
+    'lan.example.com': ['10.0.0.5'],
+    'crm.example.internal': ['127.0.0.1'],
+    'other.lan.example.com': ['10.0.1.5'],
+}
+
+
+@pytest.fixture
+def resolve_lan():
+    answers = {**PUBLIC_ANSWERS, **REFUSED_ANSWERS, **LAN_ANSWERS}
+    with patch(GETADDRINFO, side_effect=_resolver(answers)) as getaddrinfo:
+        yield getaddrinfo
+
+
+@pytest.mark.parametrize(
+    'entries,expected',
+    [
+        (['10.0.0.0/24'], True),
+        (['10.0.0.5'], True),
+        (['10.0.0.5/32'], True),
+        (['::ffff:10.0.0.5/128'], False),
+        (['10.0.1.0/24'], False),
+        (['10.0.0.0/33'], False),
+        (['10.0.0.1/24'], False),
+        ([], False),
+    ],
+)
+def test_allowed_hosts_matches_addresses_in_listed_ranges(entries, expected):
+    allowed_hosts = AllowedHosts(entries)
+
+    assert allowed_hosts.allows_address(ipaddress.ip_address('10.0.0.5')) is expected
+
+
+@pytest.mark.parametrize(
+    'entry,host,expected',
+    [
+        ('crm.example.internal', 'crm.example.internal', True),
+        ('CRM.example.internal', 'crm.example.INTERNAL.', True),
+        ('crm.example.internal.', 'crm.example.internal', True),
+        ('crm.example.internal', 'app.crm.example.internal', False),
+        ('*.example.internal', 'crm.example.internal', False),
+        ('10.0.0.0/24', '10.0.0.0/24', False),
+    ],
+)
+def test_allowed_hosts_matches_exact_names(entry, host, expected):
+    assert AllowedHosts([entry]).allows_name(host) is expected
+
+
+@pytest.mark.parametrize(
+    'entry,warned',
+    [
+        ('10.0.0.1/24', True),
+        ('crm.example.internal:8080', True),
+        ('http://crm.example.internal', True),
+        ('[fd00::1]:8080', True),
+        ('crm.example.internal', False),
+        ('10.0.0.0/24', False),
+        ('fd00::1', False),
+    ],
+)
+def test_allowed_hosts_warns_about_unreadable_entries(entry, warned, caplog):
+    AllowedHosts([entry]).warn_unreadable_entries()
+
+    assert (entry.lower() in caplog.text) is warned
+
+
+def test_callback_into_listed_range_connects_to_it(resolve_lan, connect, network):
+    _, sent = network
+
+    _run(_subscription('http://lan.example.com/hook'), allowed_hosts=['10.0.0.0/24'])
+
+    assert _connected(connect) == [('10.0.0.5', 80)]
+    assert sent == ['http://lan.example.com/hook']
+
+
+def test_callback_to_listed_name_connects_whatever_it_resolves_to(
+    resolve_lan, connect, network
+):
+    _, sent = network
+
+    _run(
+        _subscription('http://crm.example.internal/hook'),
+        allowed_hosts=['crm.example.internal'],
+    )
+
+    assert _connected(connect) == [('127.0.0.1', 80)]
+    assert sent == ['http://crm.example.internal/hook']
+
+
+@pytest.mark.parametrize(
+    'url',
+    ['http://other.lan.example.com/hook', 'http://127.0.0.1/hook'],
+)
+def test_callback_outside_the_list_is_dropped(url, resolve_lan, connect, network):
+    _, sent = network
+    allowed_hosts = ['10.0.0.0/24', 'crm.example.internal']
+
+    with pytest.raises(HookExpectedError):
+        _run(_subscription(url), allowed_hosts=allowed_hosts)
+
+    assert _connected(connect) == []
+    assert sent == []
+
+
+def test_redirect_from_listed_name_to_unlisted_host_is_not_followed(
+    resolve_lan, network
+):
+    routes, sent = network
+    routes['http://crm.example.internal/hook'] = (302, 'http://10.0.0.1/')
+
+    with pytest.raises(HookExpectedError) as refused:
+        _run(
+            _subscription('http://crm.example.internal/hook'),
+            allowed_hosts=['crm.example.internal'],
+        )
+
+    assert sent == ['http://crm.example.internal/hook']
+    assert _refused_url(refused) == 'http://10.0.0.1/'
+
+
+def test_proxied_request_to_listed_host_passes_the_precheck(
+    resolve_lan, connect, network, monkeypatch
+):
+    for name in ('NO_PROXY', 'no_proxy', 'HTTP_PROXY'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('http_proxy', 'http://proxy.example.com:3128')
+
+    _run(
+        _subscription('http://crm.example.internal/hook'),
+        allowed_hosts=['crm.example.internal'],
+    )
+    _run(_subscription('http://lan.example.com/hook'), allowed_hosts=['10.0.0.0/24'])
+
+    resolve_lan.assert_called_once_with('lan.example.com', None)
+    assert _connected(connect) == [
+        ('proxy.example.com', 3128),
+        ('proxy.example.com', 3128),
+    ]
+
+
+OWN_INTERFACES = {
+    'lo': {
+        netifaces.AF_INET: [{'addr': '127.0.0.1'}],
+        netifaces.AF_INET6: [{'addr': '::1'}],
+    },
+    'eth0': {
+        netifaces.AF_LINK: [{'addr': '52:54:00:00:00:01'}],
+        netifaces.AF_INET: [{'addr': '8.8.4.4'}],
+        netifaces.AF_INET6: [
+            {'addr': '2606:4700::2222'},
+            {'addr': 'fe80::1%eth0'},
+        ],
+    },
+}
+
+
+@pytest.fixture
+def public_host():
+    with (
+        patch('netifaces.interfaces', return_value=list(OWN_INTERFACES)),
+        patch('netifaces.ifaddresses', side_effect=OWN_INTERFACES.__getitem__),
+    ):
+        yield
+
+
+def test_own_addresses_lists_every_interface_address(public_host):
+    assert own_addresses() == {
+        ipaddress.ip_address(address)
+        for address in ('127.0.0.1', '::1', '8.8.4.4', '2606:4700::2222', 'fe80::1')
+    }
+
+
+@pytest.mark.parametrize('address', ['8.8.4.4', '2606:4700::2222', '::ffff:8.8.4.4'])
+def test_own_public_address_is_blocked(address, public_host):
+    assert address_is_blocked(address, NOTHING_ALLOWED) is True
+
+
+def test_other_public_address_is_not_blocked(public_host):
+    assert address_is_blocked('8.8.8.8', NOTHING_ALLOWED) is False
+
+
+def test_own_public_address_can_be_listed(public_host):
+    assert address_is_blocked('8.8.4.4', AllowedHosts(['8.8.4.4/32'])) is False
+
+
+def test_callback_to_own_public_address_is_dropped(
+    public_host, resolve, connect, network
+):
+    _, sent = network
+    answers = {'example.com': ['8.8.4.4']}
+
+    with patch(GETADDRINFO, side_effect=_resolver(answers)):
+        with pytest.raises(HookExpectedError):
+            _run(_subscription('http://example.com/hook'))
+
+    assert _connected(connect) == []
+    assert sent == []
