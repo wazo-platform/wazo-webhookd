@@ -1,6 +1,7 @@
 # Copyright 2017-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import ipaddress
 from typing import Any, Literal, TypedDict
 
 from marshmallow import EXCLUDE, Schema, ValidationError, post_load, pre_load, validates
@@ -14,6 +15,7 @@ from ...services.http.plugin import AllowedHosts, address_is_blocked
 
 Methods = Literal['head', 'get', 'post', 'put', 'delete']
 VALID_METHODS = ['head', 'get', 'post', 'put', 'delete']
+LOCALHOST_ADDRESSES = (ipaddress.ip_address('127.0.0.1'), ipaddress.ip_address('::1'))
 
 
 class HttpSubscriptionConfigDict(TypedDict):
@@ -188,7 +190,7 @@ def callback_host_is_blocked(url: str, allowed_hosts: AllowedHosts) -> bool:
     if allowed_hosts.allows_name(host):
         return False
     if host == 'localhost' or host.endswith('.localhost'):
-        return True
+        return not any(allowed_hosts.allows_address(ip) for ip in LOCALHOST_ADDRESSES)
     try:
         return address_is_blocked(host, allowed_hosts)
     except ValueError:

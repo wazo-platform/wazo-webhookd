@@ -268,6 +268,17 @@ def test_callback_to_unlisted_non_public_host_is_refused(url, no_dns):
     _assert_refused(_http_subscription(url), LISTED)
 
 
+@pytest.mark.parametrize('entry', ['127.0.0.0/8', '127.0.0.1', '::1'])
+@pytest.mark.parametrize('url', ['http://localhost:9300/x', 'http://app.localhost/x'])
+def test_callback_to_localhost_is_accepted_when_loopback_is_listed(url, entry, no_dns):
+    validate_callback_host(_http_subscription(url), AllowedHosts([entry]))
+
+
+@pytest.mark.parametrize('entry', ['127.0.0.2', '::2', '10.0.0.0/8'])
+def test_callback_to_localhost_is_refused_when_loopback_is_not_listed(entry, no_dns):
+    _assert_refused(_http_subscription('http://localhost/x'), AllowedHosts([entry]))
+
+
 class TestSubscriptionListParamsSchema(TestCase):
     def test_given_multiple_search_metadata_when_load_then_one_dict(self):
         params = MultiDict(
