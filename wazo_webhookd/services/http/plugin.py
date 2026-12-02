@@ -12,6 +12,7 @@ from email.message import Message
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
+import netifaces
 import requests
 from celery import Task
 from jinja2.sandbox import SandboxedEnvironment
@@ -120,7 +121,23 @@ def address_is_blocked(address: str | int, allowed_hosts: AllowedHosts) -> bool:
     ip = ipaddress.ip_address(address)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return not ip.is_global and not allowed_hosts.allows_address(ip)
+    if allowed_hosts.allows_address(ip):
+        return False
+    if not ip.is_global:
+        return True
+    # the stack reaches its own addresses locally, behind no firewall
+    return ip in own_addresses()
+
+
+def own_addresses() -> set[IPAddress]:
+    addresses: set[IPAddress] = set()
+    for interface in netifaces.interfaces():
+        entries = netifaces.ifaddresses(interface)
+        for family in (netifaces.AF_INET, netifaces.AF_INET6):
+            for entry in entries.get(family, []):
+                address = entry['addr'].split('%')[0]
+                addresses.add(ipaddress.ip_address(address))
+    return addresses
 
 
 def resolve_checked(host: str, allowed_hosts: AllowedHosts) -> list[str]:

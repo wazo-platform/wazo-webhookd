@@ -10,6 +10,7 @@ import ssl
 from typing import cast
 from unittest.mock import Mock, patch
 
+import netifaces
 import pytest
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.exceptions import LocationParseError
@@ -19,7 +20,9 @@ from ...helpers import HookExpectedError, HookRetry
 from ..plugin import (
     AllowedHosts,
     Service,
+    address_is_blocked,
     build_content_type_header,
+    own_addresses,
     parse_content_type,
 )
 
@@ -668,3 +671,62 @@ def test_proxied_request_to_listed_host_passes_the_precheck(
         ('proxy.example.com', 3128),
         ('proxy.example.com', 3128),
     ]
+
+
+OWN_INTERFACES = {
+    'lo': {
+        netifaces.AF_INET: [{'addr': '127.0.0.1'}],
+        netifaces.AF_INET6: [{'addr': '::1'}],
+    },
+    'eth0': {
+        netifaces.AF_LINK: [{'addr': '52:54:00:00:00:01'}],
+        netifaces.AF_INET: [{'addr': '8.8.4.4'}],
+        netifaces.AF_INET6: [
+            {'addr': '2606:4700::2222'},
+            {'addr': 'fe80::1%eth0'},
+        ],
+    },
+}
+
+
+@pytest.fixture
+def public_host():
+    with (
+        patch('netifaces.interfaces', return_value=list(OWN_INTERFACES)),
+        patch('netifaces.ifaddresses', side_effect=OWN_INTERFACES.__getitem__),
+    ):
+        yield
+
+
+def test_own_addresses_lists_every_interface_address(public_host):
+    assert own_addresses() == {
+        ipaddress.ip_address(address)
+        for address in ('127.0.0.1', '::1', '8.8.4.4', '2606:4700::2222', 'fe80::1')
+    }
+
+
+@pytest.mark.parametrize('address', ['8.8.4.4', '2606:4700::2222', '::ffff:8.8.4.4'])
+def test_own_public_address_is_blocked(address, public_host):
+    assert address_is_blocked(address, NOTHING_ALLOWED) is True
+
+
+def test_other_public_address_is_not_blocked(public_host):
+    assert address_is_blocked('8.8.8.8', NOTHING_ALLOWED) is False
+
+
+def test_own_public_address_can_be_listed(public_host):
+    assert address_is_blocked('8.8.4.4', AllowedHosts(['8.8.4.4/32'])) is False
+
+
+def test_callback_to_own_public_address_is_dropped(
+    public_host, resolve, connect, network
+):
+    _, sent = network
+    answers = {'example.com': ['8.8.4.4']}
+
+    with patch(GETADDRINFO, side_effect=_resolver(answers)):
+        with pytest.raises(HookExpectedError):
+            _run(_subscription('http://example.com/hook'))
+
+    assert _connected(connect) == []
+    assert sent == []
