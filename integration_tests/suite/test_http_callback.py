@@ -161,7 +161,18 @@ TEST_USER_SUBSCRIPTION_PRIVATE_HOST = {
     'name': 'private host',
     'service': 'http',
     'config': {
-        'url': 'http://third-party-http:1080/private-host',
+        'url': 'http://lan-http:1080/private-host',
+        'method': 'post',
+    },
+    'events': ['trigger'],
+    'owner_user_uuid': ALICE_USER_UUID,
+    'events_user_uuid': ALICE_USER_UUID,
+}
+TEST_USER_SUBSCRIPTION_LISTED_HOST = {
+    'name': 'listed host',
+    'service': 'http',
+    'config': {
+        'url': 'http://third-party-http:1080/listed-host',
         'method': 'post',
     },
     'events': ['trigger'],
@@ -869,12 +880,28 @@ class TestHTTPCallback(BaseIntegrationTest):
             interval=0.5,
         )
         self._assert_refused_once(
-            private_host_subscription, 'http://third-party-http:1080/private-host'
+            private_host_subscription, 'http://lan-http:1080/private-host'
         )
         self.third_party.verify(
             request={'method': 'POST', 'path': '/private-host'},
             count=0,
             exact=True,
+        )
+
+    @subscription(TEST_USER_SUBSCRIPTION_LISTED_HOST)
+    def test_given_http_user_subscription_to_listed_host_then_third_party_called(
+        self, subscription
+    ):
+        self._publish_trigger_and_control_events()
+
+        until.assert_(
+            self.make_third_party_verify_callback(
+                request={'method': 'POST', 'path': '/listed-host'},
+                count=1,
+                exact=True,
+            ),
+            timeout=10,
+            interval=0.5,
         )
 
     @subscription(TEST_SUBSCRIPTION_LOCALHOST_SENTINEL)

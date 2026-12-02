@@ -1,4 +1,4 @@
-# Copyright 2017-2025 The Wazo Authors  (see the AUTHORS file)
+# Copyright 2017-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from xivo.pubsub import CallbackCollector
 
+from ...services.http.plugin import AllowedHosts
 from .bus import SubscriptionBusEventHandler
 from .http import (
     SubscriptionLogsResource,
@@ -36,29 +37,33 @@ class Plugin:
 
         service = SubscriptionService(config, SubscriptionNotifier(bus_publisher))
         service.subscribe_bus(bus_consumer)
+        allowed_hosts = AllowedHosts.from_config(config)
+        allowed_hosts.warn_unreadable_entries()
 
         api.add_resource(
-            SubscriptionsResource, '/subscriptions', resource_class_args=[service]
+            SubscriptionsResource,
+            '/subscriptions',
+            resource_class_args=[service, allowed_hosts],
         )
         api.add_resource(
             SubscriptionResource,
             '/subscriptions/<subscription_uuid>',
-            resource_class_args=[service],
+            resource_class_args=[service, allowed_hosts],
         )
         api.add_resource(
             UserSubscriptionsResource,
             '/users/me/subscriptions',
-            resource_class_args=[service],
+            resource_class_args=[service, allowed_hosts],
         )
         api.add_resource(
             UserSubscriptionResource,
             '/users/me/subscriptions/<subscription_uuid>',
-            resource_class_args=[service],
+            resource_class_args=[service, allowed_hosts],
         )
         api.add_resource(
             SubscriptionLogsResource,
             '/subscriptions/<subscription_uuid>/logs',
-            resource_class_args=[service],
+            resource_class_args=[service, allowed_hosts],
         )
 
         bus_handler = SubscriptionBusEventHandler(

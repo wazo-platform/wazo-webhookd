@@ -38,6 +38,14 @@ db_uri: postgresql://asterisk:proformatique@localhost/asterisk?application_name=
 
 hook_max_attempts: 10
 
+# Hosts that http callbacks may reach although they are not public addresses
+# (loopback, private, link-local, ...): IP addresses, CIDR ranges and exact
+# host names. A listed host name is trusted whatever it resolves to.
+# http_callback_allowed_hosts:
+#   - 10.20.0.5
+#   - 10.20.0.0/24
+#   - crm.example.internal
+
 # REST API server
 rest_api:
 

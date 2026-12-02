@@ -21,9 +21,11 @@ from .schema import (
     subscription_log_schema,
     subscription_schema,
     user_subscription_schema,
+    validate_callback_host,
 )
 
 if TYPE_CHECKING:
+    from ...services.http.plugin import AllowedHosts
     from .service import SubscriptionService
 
 
@@ -46,9 +48,12 @@ class UserSubscriptionListResponseDict(TypedDict):
 
 
 class SubscriptionsAuthResource(AuthResource):
-    def __init__(self, service: SubscriptionService) -> None:
+    def __init__(
+        self, service: SubscriptionService, allowed_hosts: AllowedHosts
+    ) -> None:
         super().__init__()
         self._service = service
+        self._allowed_hosts = allowed_hosts
 
     def visible_tenants(self, recurse: bool = True) -> list[str]:
         tenant_uuid = Tenant.autodetect().uuid
@@ -119,6 +124,7 @@ class UserSubscriptionsResource(SubscriptionsAuthResource):
     @required_acl('webhookd.users.me.subscriptions.create')
     def post(self) -> tuple[UserSubscriptionDict, int]:
         subscription = user_subscription_schema.load(request.json)
+        validate_callback_host(subscription, self._allowed_hosts)
         subscription['owner_tenant_uuid'] = token.tenant_uuid
         subscription['events_user_uuid'] = subscription[
             'owner_user_uuid'
@@ -140,6 +146,7 @@ class UserSubscriptionResource(SubscriptionsAuthResource):
     @required_acl('webhookd.users.me.subscriptions.{subscription_uuid}.update')
     def put(self, subscription_uuid: str) -> UserSubscriptionDict:
         subscription = user_subscription_schema.load(request.json)
+        validate_callback_host(subscription, self._allowed_hosts)
         subscription = self._service.update(
             subscription_uuid,
             subscription,

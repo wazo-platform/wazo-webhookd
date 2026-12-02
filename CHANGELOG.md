@@ -8,6 +8,9 @@
 * Creating or editing a user subscription (`/users/me/subscriptions`) now
   answers 400 when its http callback URL's host is `localhost` or an IP address
   that is not public; other host names are checked only at delivery.
+* New `http_callback_allowed_hosts` option: IP addresses, CIDR ranges and exact
+  host names that http callbacks may reach although they are not public
+  addresses.
 
 ## 26.11
 

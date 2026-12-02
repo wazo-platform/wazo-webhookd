@@ -3,22 +3,14 @@
 
 from typing import Any, Literal, TypedDict
 
-from marshmallow import (
-    EXCLUDE,
-    Schema,
-    ValidationError,
-    post_load,
-    pre_load,
-    validates,
-    validates_schema,
-)
+from marshmallow import EXCLUDE, Schema, ValidationError, post_load, pre_load, validates
 from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 from xivo.mallow import fields
 from xivo.mallow.validate import Length, OneOf, validate_string_dict
 from xivo.mallow_helpers import ListSchema
 
-from ...services.http.plugin import address_is_blocked
+from ...services.http.plugin import AllowedHosts, address_is_blocked
 
 Methods = Literal['head', 'get', 'post', 'put', 'delete']
 VALID_METHODS = ['head', 'get', 'post', 'put', 'delete']
@@ -166,24 +158,25 @@ class UserSubscriptionSchema(Schema):
     config = ConfigField(allow_none=False, required=True)
     metadata_ = fields.Dict(data_key='metadata')
 
-    @validates_schema(skip_on_field_errors=True)
-    def validate_public_callback_host(self, data, **kwargs):
-        if data['service'] != 'http':
-            return
-        if callback_host_is_blocked(data['config']['url']):
-            raise ValidationError(
-                {
+
+def validate_callback_host(subscription: dict, allowed_hosts: AllowedHosts) -> None:
+    if subscription['service'] != 'http':
+        return
+    if callback_host_is_blocked(subscription['config']['url'], allowed_hosts):
+        raise ValidationError(
+            {
+                'config': {
                     'url': {
                         'message': 'Callback host is not a public address',
                         'constraint_id': 'public-host',
                         'constraint': 'public address',
                     }
-                },
-                'config',
-            )
+                }
+            }
+        )
 
 
-def callback_host_is_blocked(url: str) -> bool:
+def callback_host_is_blocked(url: str, allowed_hosts: AllowedHosts) -> bool:
     try:
         host = parse_url(url).host
     except LocationParseError:
@@ -192,10 +185,12 @@ def callback_host_is_blocked(url: str) -> bool:
     if not host:
         return False
     host = host.strip('[]')
+    if allowed_hosts.allows_name(host):
+        return False
     if host == 'localhost' or host.endswith('.localhost'):
         return True
     try:
-        return address_is_blocked(host)
+        return address_is_blocked(host, allowed_hosts)
     except ValueError:
         # a host name: resolving it here would block the request, delivery checks it
         return False

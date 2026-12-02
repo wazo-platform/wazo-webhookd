@@ -91,6 +91,7 @@ _DEFAULT_CONFIG = {
     },
     'enabled_services': {'http': True, 'mobile': True},
     'hook_max_attempts': 10,
+    'http_callback_allowed_hosts': [],
     'hook_http_retry_countdown_factor': 2,
     'mobile_apns_host': 'api.push.apple.com',
     'mobile_apns_port': 443,
