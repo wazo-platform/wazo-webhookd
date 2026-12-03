@@ -13,6 +13,9 @@
 * New `http_callback_allowed_hosts` option: IP addresses, CIDR ranges and exact
   host names that http callbacks may reach although they are not public
   addresses.
+* New endpoint `GET /1.0/metrics`: Prometheus metrics, without authentication.
+  It is served by the `metrics` plugin, disabled by default; enable it with
+  `enabled_plugins: {metrics: true}`.
 
 ## 26.11
 
