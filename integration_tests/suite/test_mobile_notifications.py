@@ -137,7 +137,7 @@ class TestNotifications(BaseIntegrationTest):
             third_party.verify,
             request={
                 'path': '/fcm/send',
-                'body': {'type': 'JSON', 'json': expected_payload_body},
+                'body': {'type': 'JSON', 'json': json.dumps(expected_payload_body)},
             },
         )
         until.return_(verify_called, timeout=15, interval=0.5)

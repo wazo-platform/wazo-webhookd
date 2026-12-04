@@ -582,15 +582,6 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
                         'json': {
                             'message': {
                                 'data': {
-                                    'items': json.dumps(
-                                        {
-                                            'caller_id_number': '12221114455',
-                                            'caller_id_name': 'John Doe',
-                                            'data_only': True,
-                                        },
-                                        separators=(',', ':'),
-                                        sort_keys=True,
-                                    ),
                                     'notification_type': 'missedCall',
                                 },
                             },
@@ -664,9 +655,20 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
                 request,
                 has_entries(
                     message=has_entries(
-                        data=has_entries(notification_type='missedCall'),
+                        data=has_entries(
+                            notification_type='missedCall', items=instance_of(str)
+                        ),
                         android=has_entries(ttl='0s'),
                     ),
+                ),
+            )
+            assert_that(
+                json.loads(request['message']['data']['items']),
+                has_entries(
+                    caller_id_number='12221114455',
+                    caller_id_name='John Doe',
+                    data_only=True,
+                    notification_timestamp=an_iso_timestamp(),
                 ),
             )
 
