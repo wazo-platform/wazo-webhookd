@@ -9,14 +9,10 @@ import logging
 import os
 import threading
 import time
-from typing import Protocol
 
 import google.auth.transport.requests
 import requests
 from google.oauth2 import service_account
-from pyfcm import FCMNotification as FCMNotificationLegacyBase
-from pyfcm.errors import FCMNotRegisteredError as PyFCMNotRegisteredError
-from pyfcm.errors import FCMServerError as PyFCMServerError
 from requests.adapters import HTTPAdapter
 from urllib3 import Retry
 
@@ -79,15 +75,6 @@ class InternalPackageError(FCMError):
     """
 
     pass
-
-
-class RetryAfterException(Exception):
-    """
-    Retry-After must be handled by external logic.
-    """
-
-    def __init__(self, delay):
-        self.delay = delay
 
 
 class BaseAPI:
@@ -435,8 +422,12 @@ class BaseAPI:
                         response_dict["results"] = [parsed_response]
                     else:
                         response_dict["failure"] = 1
+                continue
 
-            elif response.status_code == 401:
+            logger.error(
+                'FCM error: status=%d, text=%s', response.status_code, response.text
+            )
+            if response.status_code == 401:
                 raise AuthenticationError(
                     "There was an error authenticating the sender account"
                 )
@@ -449,9 +440,9 @@ class BaseAPI:
             else:
                 try:
                     error = response.json()['error']
-                except (json.JSONDecodeError, KeyError):
+                except (json.JSONDecodeError, KeyError, TypeError):
                     error = response.text
-                raise FCMServerError(error)
+                raise FCMServerError(response.status_code, error)
         return response_dict
 
 
@@ -636,90 +627,25 @@ class FCMNotification(BaseAPI):
         return self.parse_responses()
 
 
-class FCMNotificationLegacy(FCMNotificationLegacyBase):
-    def parse_responses(self):
-        # rewrite parse_responses to provide more transparent error handling
-        # to help debugging
-        # otherwise some conditions are misclassified as FCM server availability errors
-        # e.g. invalid tokens
-        try:
-            return super().parse_responses()
-        except (PyFCMServerError, PyFCMNotRegisteredError):
-            # inspect the error responses
-            error_responses: list[requests.Response] = [
-                response
-                for response in self.send_request_responses
-                if response.status_code not in (200, 401, 400)
-            ]
-            if not error_responses:
-                raise
-            for response in error_responses:
-                logger.error(
-                    'FCM error: status=%d, text=%s',
-                    response.status_code,
-                    response.text,
-                )
-            # same errors as the v1 client for the same conditions
-            response = error_responses[-1]
-            if response.status_code == 403:
-                raise FCMSenderIDMismatch(_response_error(response))
-            if response.status_code == 404:
-                raise FCMNotRegisteredError("Token not registered")
-            raise FCMServerError(response.status_code, response.text)
+class FCMNotificationProxy(FCMNotification):
+    """
+    FCM v1 client sending through wazo-push-proxy instead of Google.
 
+    The proxy authenticates the stack with its JWT and forwards the v1 message
+    to Google with its own credentials.
+    """
 
-def _response_error(response: requests.Response) -> dict | str:
-    try:
-        return response.json()['error']
-    except (requests.exceptions.JSONDecodeError, KeyError, TypeError):
-        return response.text
+    def __init__(self, end_point: str, jwt: str, adapter=None):
+        self.FCM_END_POINT = end_point
+        self._jwt = jwt
+        self.FCM_REQ_PROXIES = None
+        self.custom_adapter = adapter
+        self.thread_local = threading.local()
+        self.send_request_responses = []
+        self.json_encoder = None
 
-
-# simplified interface for fcm notification clients
-# based on the methods we use
-class FCMNotificationProtocol(Protocol):
-    FCM_END_POINT: str
-
-    def notify_single_device(
-        self,
-        registration_token,
-        message_body=None,
-        message_title=None,
-        message_icon=None,
-        sound=None,
-        collapse_key=None,
-        time_to_live=None,
-        restricted_package_name=None,
-        low_priority=False,
-        dry_run=False,
-        data_message=None,
-        click_action=None,
-        badge=None,
-        color=None,
-        tag=None,
-        body_loc_key=None,
-        body_loc_args=None,
-        title_loc_key=None,
-        title_loc_args=None,
-        android_channel_id=None,
-        timeout=120,
-        extra_notification_kwargs=None,
-        extra_kwargs={},
-    ):
-        ...
-
-    def single_device_data_message(
-        self,
-        registration_token,
-        collapse_key=None,
-        time_to_live=None,
-        restricted_package_name=None,
-        low_priority=False,
-        dry_run=False,
-        data_message=None,
-        android_channel_id=None,
-        timeout=120,
-        extra_notification_kwargs=None,
-        extra_kwargs={},
-    ):
-        ...
+    def request_headers(self):
+        return {
+            "Content-Type": self.CONTENT_TYPE,
+            "Authorization": f"key={self._jwt}",
+        }

@@ -393,16 +393,18 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
                     'body': {
                         'type': 'JSON',
                         'json': {
-                            'data': {
-                                'notification_type': 'incomingCall',
-                            }
+                            'message': {
+                                'data': {
+                                    'notification_type': 'incomingCall',
+                                },
+                            },
                         },
                         'matchType': 'ONLY_MATCHING_FIELDS',
                     },
                 },
                 'httpResponse': {
                     'statusCode': 200,
-                    'body': json.dumps({'message_id': 'message-id-incoming-call'}),
+                    'body': json.dumps({'name': 'message-id-incoming-call'}),
                 },
             }
         )
@@ -415,18 +417,18 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
                     'body': {
                         'type': 'JSON',
                         'json': {
-                            'data': {
-                                'notification_type': 'cancelIncomingCall',
-                            }
+                            'message': {
+                                'data': {
+                                    'notification_type': 'cancelIncomingCall',
+                                },
+                            },
                         },
                         'matchType': 'ONLY_MATCHING_FIELDS',
                     },
                 },
                 'httpResponse': {
                     'statusCode': 200,
-                    'body': json.dumps(
-                        {'message_id': 'message-id-cancel-incoming-call'}
-                    ),
+                    'body': json.dumps({'name': 'message-id-cancel-incoming-call'}),
                 },
             }
         )
@@ -487,15 +489,21 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
             assert_that(
                 request,
                 has_entries(
-                    data=has_entries(
-                        notification_type='incomingCall',
-                        items=has_entries(
-                            peer_caller_id_number='caller-id',
-                            mobile_wakeup_timestamp=call_event_timestamp.isoformat(),
-                            notification_timestamp=an_iso_timestamp(),
+                    message=has_entries(
+                        token='token-android',
+                        data=has_entries(
+                            notification_type='incomingCall', items=instance_of(str)
                         ),
+                        android=has_entries(priority='high', ttl='0s'),
                     ),
-                    time_to_live=0,
+                ),
+            )
+            assert_that(
+                json.loads(request['message']['data']['items']),
+                has_entries(
+                    peer_caller_id_number='caller-id',
+                    mobile_wakeup_timestamp=call_event_timestamp.isoformat(),
+                    notification_timestamp=an_iso_timestamp(),
                 ),
             )
 
@@ -542,14 +550,20 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
             assert_that(
                 request,
                 has_entries(
-                    data=has_entries(
-                        notification_type='cancelIncomingCall',
-                        items=has_entries(
-                            peer_caller_id_number='caller-id',
-                            notification_timestamp=an_iso_timestamp(),
+                    message=has_entries(
+                        data=has_entries(
+                            notification_type='cancelIncomingCall',
+                            items=instance_of(str),
                         ),
+                        android=has_entries(priority='high', ttl='0s'),
                     ),
-                    time_to_live=0,
+                ),
+            )
+            assert_that(
+                json.loads(request['message']['data']['items']),
+                has_entries(
+                    peer_caller_id_number='caller-id',
+                    notification_timestamp=an_iso_timestamp(),
                 ),
             )
 
@@ -566,23 +580,18 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
                     'body': {
                         'type': 'JSON',
                         'json': {
-                            'data': {
-                                'items': json.dumps(
-                                    {
-                                        'caller_id_number': '12221114455',
-                                        'caller_id_name': 'John Doe',
-                                        'data_only': True,
-                                    }
-                                ),
-                                'notification_type': 'missedCall',
-                            }
+                            'message': {
+                                'data': {
+                                    'notification_type': 'missedCall',
+                                },
+                            },
                         },
                         'matchType': 'ONLY_MATCHING_FIELDS',
                     },
                 },
                 'httpResponse': {
                     'statusCode': 200,
-                    'body': json.dumps({'message_id': 'message-id-missed-call'}),
+                    'body': json.dumps({'name': 'message-id-missed-call'}),
                 },
             }
         )
@@ -645,8 +654,21 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
             assert_that(
                 request,
                 has_entries(
-                    data=has_entries(notification_type='missedCall'),
-                    time_to_live=0,
+                    message=has_entries(
+                        data=has_entries(
+                            notification_type='missedCall', items=instance_of(str)
+                        ),
+                        android=has_entries(ttl='0s'),
+                    ),
+                ),
+            )
+            assert_that(
+                json.loads(request['message']['data']['items']),
+                has_entries(
+                    caller_id_number='12221114455',
+                    caller_id_name='John Doe',
+                    data_only=True,
+                    notification_timestamp=an_iso_timestamp(),
                 ),
             )
 
@@ -660,16 +682,18 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
                     'body': {
                         'type': 'JSON',
                         'json': {
-                            'data': {
-                                'notification_type': 'voicemailReceived',
-                            }
+                            'message': {
+                                'data': {
+                                    'notification_type': 'voicemailReceived',
+                                },
+                            },
                         },
                         'matchType': 'ONLY_MATCHING_FIELDS',
                     },
                 },
                 'httpResponse': {
                     'statusCode': 200,
-                    'body': json.dumps({'message_id': 'message-id-global-voicemail'}),
+                    'body': json.dumps({'name': 'message-id-global-voicemail'}),
                 },
             }
         )
@@ -733,18 +757,24 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
             assert_that(
                 request,
                 has_entries(
-                    data=has_entries(
-                        notification_type='voicemailReceived',
-                        items=has_entries(
-                            message=has_entries(
-                                caller_id_num='1234567890',
-                                caller_id_name='Global Voicemail Caller',
-                            ),
-                            voicemail_id=42,
-                            notification_timestamp=an_iso_timestamp(),
+                    message=has_entries(
+                        data=has_entries(
+                            notification_type='voicemailReceived',
+                            items=instance_of(str),
                         ),
+                        android=has_entries(ttl='0s'),
                     ),
-                    time_to_live=0,
+                ),
+            )
+            assert_that(
+                json.loads(request['message']['data']['items']),
+                has_entries(
+                    message=has_entries(
+                        caller_id_num='1234567890',
+                        caller_id_name='Global Voicemail Caller',
+                    ),
+                    voicemail_id=42,
+                    notification_timestamp=an_iso_timestamp(),
                 ),
             )
 
@@ -794,7 +824,7 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
     def test_gateway_timeout_is_not_retried(self):
         subscription = self._given_mobile_subscription(USER_1_UUID)
         self._mock_fcm_proxy_response(504, {'error': 'gateway timeout'}, times=1)
-        self._mock_fcm_proxy_response(200, {'message_id': 'message-id-missed-call'})
+        self._mock_fcm_proxy_response(200, {'name': 'message-id-missed-call'})
 
         self._publish_missed_call()
 
@@ -815,7 +845,7 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
     def test_service_unavailable_is_retried(self):
         subscription = self._given_mobile_subscription(USER_1_UUID)
         self._mock_fcm_proxy_response(503, {'error': 'unavailable'}, times=1)
-        self._mock_fcm_proxy_response(200, {'message_id': 'message-id-missed-call'})
+        self._mock_fcm_proxy_response(200, {'name': 'message-id-missed-call'})
 
         self._publish_missed_call()
 
@@ -834,7 +864,7 @@ class TestMobileCallbackFCMProxy(BaseMobileCallbackIntegrationTest):
     def test_slow_proxy_response_is_awaited(self):
         subscription = self._given_mobile_subscription(USER_1_UUID)
         self._mock_fcm_proxy_response(
-            200, {'message_id': 'message-id-missed-call'}, delay_seconds=7
+            200, {'name': 'message-id-missed-call'}, delay_seconds=7
         )
 
         self._publish_missed_call()
@@ -895,437 +925,6 @@ class TestMobileCallback(BaseMobileCallbackIntegrationTest):
 
     def setUp(self):
         super().setUp()
-
-
-class TestMobileCallbackFCMLegacy(TestMobileCallback):
-    def setUp(self):
-        super().setUp()
-        self.auth.set_external_auth({'token': 'token-android', 'apns_token': None})
-        self.auth.set_external_config(
-            {
-                'mobile': {
-                    'fcm_api_key': 'FCM_API_KEY',
-                    'is_sandbox': False,
-                }
-            }
-        )
-        self.fcm_third_party = MockServerClient(
-            f'http://127.0.0.1:{self.service_port(443, "fcm.googleapis.com")}'
-        )
-        self.fcm_third_party.reset()
-
-    def test_incoming_call_workflow(self):
-        # setup FCM incomingCall notification request
-        self.fcm_third_party.mock_any_response(
-            {
-                'httpRequest': {
-                    'path': '/fcm/send',
-                    'body': {
-                        'type': 'JSON',
-                        'json': {
-                            'data': {
-                                'notification_type': 'incomingCall',
-                            }
-                        },
-                        'matchType': 'ONLY_MATCHING_FIELDS',
-                    },
-                },
-                'httpResponse': {
-                    'statusCode': 200,
-                    'body': json.dumps({'message_id': 'message-id-incoming-call'}),
-                },
-            }
-        )
-        self.fcm_third_party.mock_any_response(
-            {
-                'httpRequest': {
-                    'path': '/fcm/send',
-                    'body': {
-                        'type': 'JSON',
-                        'json': {
-                            'data': {
-                                'notification_type': 'cancelIncomingCall',
-                            }
-                        },
-                        'matchType': 'ONLY_MATCHING_FIELDS',
-                    },
-                },
-                'httpResponse': {
-                    'statusCode': 200,
-                    'body': json.dumps(
-                        {'message_id': 'message-id-cancel-incoming-call'}
-                    ),
-                },
-            }
-        )
-
-        self._publish_auth_user_external_auth_added(USER_1_UUID)
-
-        self._wait_items(
-            functools.partial(self.webhookd.subscriptions.list, recurse=True)
-        )
-        subscriptions = self.webhookd.subscriptions.list(recurse=True)
-        assert_that(subscriptions['total'], equal_to(1))
-        assert_that(
-            subscriptions['items'][0],
-            has_entries(
-                name=f"Push notification mobile for user {USERS_TENANT}/{USER_1_UUID}",
-                events=contains_inanyorder(
-                    'chatd_user_room_message_created',
-                    'call_push_notification',
-                    'call_cancel_push_notification',
-                    'user_voicemail_message_created',
-                    'global_voicemail_message_created',
-                    'user_missed_call',
-                ),
-                owner_tenant_uuid=USERS_TENANT,
-                owner_user_uuid=USER_1_UUID,
-                service='mobile',
-            ),
-        )
-
-        subscription = subscriptions['items'][0]
-        self.ensure_webhookd_consume_subscription(subscription)
-        call_mobile_wakeup_timestamp = datetime.datetime.now(tz=datetime.UTC)
-        # Send incoming call push notification
-        self.bus.publish(
-            {
-                'name': 'call_push_notification',
-                'origin_uuid': 'my-origin-uuid',
-                f'user_uuid:{USER_1_UUID}': True,
-                'data': {
-                    'peer_caller_id_number': 'caller-id',
-                    'mobile_wakeup_timestamp': call_mobile_wakeup_timestamp.isoformat(),
-                },
-            },
-            routing_key=SOME_ROUTING_KEY,
-            headers={
-                'name': 'call_push_notification',
-                'origin_uuid': 'my-origin-uuid',
-                'tenant_uuid': USERS_TENANT,
-                f'user_uuid:{USER_1_UUID}': True,
-            },
-        )
-
-        self._wait_items(
-            functools.partial(
-                self.webhookd.subscriptions.get_logs, subscription["uuid"]
-            )
-        )
-
-        logs = self.webhookd.subscriptions.get_logs(subscription["uuid"])
-        assert_that(logs['total'], equal_to(1))
-        assert_that(
-            logs['items'][0],
-            has_entries(
-                status="success",
-                detail=has_entry(
-                    'full_response',
-                    has_entry('topic_message_id', 'message-id-incoming-call'),
-                ),
-                attempts=1,
-            ),
-        )
-
-        with self.last_fcm_request() as request:
-            assert_that(
-                request,
-                has_entry(
-                    'data',
-                    has_entries(
-                        notification_type='incomingCall',
-                        items=has_entries(
-                            peer_caller_id_number='caller-id',
-                            mobile_wakeup_timestamp=call_mobile_wakeup_timestamp.isoformat(),
-                            notification_timestamp=an_iso_timestamp(),
-                        ),
-                    ),
-                ),
-            )
-
-        # Canceling the push notification
-        self.bus.publish(
-            {
-                'name': 'call_cancel_push_notification',
-                'origin_uuid': 'my-origin-uuid',
-                f'user_uuid:{USER_1_UUID}': True,
-                'data': {'peer_caller_id_number': 'caller-id'},
-            },
-            routing_key=SOME_ROUTING_KEY,
-            headers={
-                'name': 'call_push_notification',
-                'origin_uuid': 'my-origin-uuid',
-                'tenant_uuid': USERS_TENANT,
-                f'user_uuid:{USER_1_UUID}': True,
-            },
-        )
-
-        self._wait_items(
-            functools.partial(
-                self.webhookd.subscriptions.get_logs, subscription["uuid"]
-            ),
-            number=2,
-        )
-
-        logs = self.webhookd.subscriptions.get_logs(subscription["uuid"])
-        assert_that(logs['total'], equal_to(2))
-        assert_that(
-            logs['items'][0],
-            has_entries(
-                status="success",
-                detail=has_entry(
-                    'full_response',
-                    has_entries(topic_message_id='message-id-cancel-incoming-call'),
-                ),
-                event=has_entries(name='call_cancel_push_notification'),
-                attempts=1,
-            ),
-        )
-
-        with self.last_fcm_request() as request:
-            assert_that(
-                request,
-                has_entry(
-                    'data',
-                    has_entries(
-                        notification_type='cancelIncomingCall',
-                        items=has_entries(
-                            peer_caller_id_number='caller-id',
-                            notification_timestamp=an_iso_timestamp(),
-                        ),
-                    ),
-                ),
-            )
-
-        self.webhookd.subscriptions.delete(subscription["uuid"])
-
-    def test_missed_call_notification(self):
-        # user logs in
-        subscription = self._given_mobile_subscription(USER_1_UUID)
-
-        self.fcm_third_party.mock_any_response(
-            {
-                'httpRequest': {
-                    'path': '/fcm/send',
-                    'headers': {
-                        'Content-Type': ['application/json'],
-                        'Authorization': ['key=FCM_API_KEY'],
-                    },
-                },
-                'httpResponse': {
-                    'statusCode': 200,
-                    'body': json.dumps({'message_id': 'message-id-missed-call'}),
-                },
-            }
-        )
-
-        # mobile user misses a call
-        self.bus.publish(
-            {
-                'name': 'user_missed_call',
-                'origin_uuid': 'my-origin-uuid',
-                'data': {
-                    'user_uuid': f'{USER_1_UUID}',
-                    'caller_user_uuid': 'ad5b78cf-6e15-45c7-9ef3-bec36e07e8d6',
-                    'caller_id_name': 'John Doe',
-                    'caller_id_number': '12221114455',
-                    'dialed_extension': '8000',
-                    'conversation_id': '1718908219.36',
-                    'reason': 'no-answer',
-                },
-            },
-            routing_key=SOME_ROUTING_KEY,
-            headers={
-                'name': 'user_missed_call',
-                'origin_uuid': 'my-origin-uuid',
-                'tenant_uuid': USERS_TENANT,
-                f'user_uuid:{USER_1_UUID}': True,
-            },
-        )
-
-        def assert_subscription_logs():
-            logs = self.webhookd.subscriptions.get_logs(subscription["uuid"])
-            assert logs and logs.get('items')
-
-        until.assert_(assert_subscription_logs, timeout=10, interval=0.5)
-
-        # expect FCM API to receive request for push notif
-        def assert_fcm_request():
-            self.fcm_third_party.assert_verify(
-                request={
-                    'path': '/fcm/send',
-                    'headers': [
-                        {'name': 'authorization', 'values': ['key=FCM_API_KEY']},
-                    ],
-                    'body': {
-                        'type': 'STRING',
-                        'contentType': 'application/json',
-                    },
-                },
-            )
-
-        until.assert_(assert_fcm_request, timeout=10, interval=0.5)
-
-        logs = self.webhookd.subscriptions.get_logs(subscription["uuid"])
-        assert_that(logs['total'], equal_to(1))
-        assert_that(
-            logs['items'][0],
-            has_entries(
-                status="success",
-                detail=has_entry(
-                    'full_response',
-                    has_entry('topic_message_id', 'message-id-missed-call'),
-                ),
-                attempts=1,
-            ),
-        )
-
-        # check content of FCM request
-        fcm_notification_requests = self.fcm_third_party.get_requests(path='/fcm/send')
-        assert fcm_notification_requests and len(fcm_notification_requests) == 1
-        request = fcm_notification_requests[0]
-
-        # expecting a request with a json body and proper authorization header
-        assert_that(
-            request,
-            has_entries(
-                body=has_entries(
-                    type='STRING',
-                    string=instance_of(str),
-                    contentType='application/json',
-                ),
-                headers=has_entries(
-                    'Content-Type',
-                    contains_exactly('application/json'),
-                    'Authorization',
-                    contains_exactly('key=FCM_API_KEY'),
-                ),
-            ),
-        )
-
-        # expecting the json body to contain the proper payload
-        request_body_json = json.loads(request['body']['string'])
-
-        assert_that(
-            request_body_json,
-            has_entries(
-                priority='high',
-                data=has_entries(
-                    items=has_entries(
-                        caller_id_name='John Doe',
-                        caller_id_number='12221114455',
-                        data_only=True,
-                    ),
-                    notification_type='missedCall',
-                ),
-            ),
-        )
-
-    def test_global_voicemail_message_created_notification(self):
-        subscription = self._given_mobile_subscription(USER_1_UUID)
-
-        self.fcm_third_party.mock_any_response(
-            {
-                'httpRequest': {
-                    'path': '/fcm/send',
-                    'headers': {
-                        'Content-Type': ['application/json'],
-                        'Authorization': ['key=FCM_API_KEY'],
-                    },
-                },
-                'httpResponse': {
-                    'statusCode': 200,
-                    'body': json.dumps({'message_id': 'message-id-global-voicemail'}),
-                },
-            }
-        )
-
-        # publish global voicemail message created event
-        # Note: global events use user_uuid:* wildcard header instead of specific user UUID
-        self.bus.publish(
-            {
-                'name': 'global_voicemail_message_created',
-                'origin_uuid': 'my-origin-uuid',
-                'data': {
-                    'message': {
-                        'caller_id_num': '1234567890',
-                        'caller_id_name': 'Global Voicemail Caller',
-                    },
-                    'message_id': '10000000-0001',
-                    'voicemail_id': 42,
-                },
-            },
-            routing_key=SOME_ROUTING_KEY,
-            headers={
-                'name': 'global_voicemail_message_created',
-                'origin_uuid': 'my-origin-uuid',
-                'tenant_uuid': USERS_TENANT,
-                'user_uuid:*': True,
-            },
-        )
-
-        def assert_subscription_logs():
-            logs = self.webhookd.subscriptions.get_logs(subscription["uuid"])
-            assert logs and logs.get('items')
-
-        until.assert_(assert_subscription_logs, timeout=10, interval=0.5)
-
-        # expect FCM API to receive request for push notification
-        def assert_fcm_request():
-            self.fcm_third_party.assert_verify(
-                request={
-                    'path': '/fcm/send',
-                    'headers': [
-                        {'name': 'authorization', 'values': ['key=FCM_API_KEY']},
-                    ],
-                    'body': {
-                        'type': 'STRING',
-                        'contentType': 'application/json',
-                    },
-                },
-            )
-
-        until.assert_(assert_fcm_request, timeout=10, interval=0.5)
-
-        logs = self.webhookd.subscriptions.get_logs(subscription["uuid"])
-        assert_that(logs['total'], equal_to(1))
-        assert_that(
-            logs['items'][0],
-            has_entries(
-                status="success",
-                detail=has_entry(
-                    'full_response',
-                    has_entry('topic_message_id', 'message-id-global-voicemail'),
-                ),
-                event=has_entries(name='global_voicemail_message_created'),
-                attempts=1,
-            ),
-        )
-
-        # check content of FCM request
-        fcm_notification_requests = self.fcm_third_party.get_requests(path='/fcm/send')
-        assert fcm_notification_requests and len(fcm_notification_requests) == 1
-        request = fcm_notification_requests[0]
-
-        # expecting the json body to contain the proper payload
-        request_body_json = json.loads(request['body']['string'])
-
-        assert_that(
-            request_body_json,
-            has_entries(
-                data=has_entries(
-                    items=has_entries(
-                        message=has_entries(
-                            caller_id_num='1234567890',
-                            caller_id_name='Global Voicemail Caller',
-                        ),
-                        voicemail_id=42,
-                        data_only=True,
-                    ),
-                    notification_type='voicemailReceived',
-                ),
-            ),
-        )
 
 
 class TestMobileCallbackFCMv1(TestMobileCallback):
@@ -1882,7 +1481,6 @@ class TestMobileCallbackAPNS(TestMobileCallback):
         self.auth.set_external_config(
             {
                 'mobile': {
-                    'fcm_api_key': 'FCM_API_KEY',
                     'ios_apn_certificate': ios_apn_certificate,
                     'ios_apn_private': ios_apn_key,
                     'is_sandbox': False,
@@ -2749,7 +2347,7 @@ class TestMobileSubscriptionAuthCaching(BaseMobileCallbackIntegrationTest):
                     'httpRequest': {'method': 'POST', 'path': '/fcm/send'},
                     'httpResponse': {
                         'statusCode': 200,
-                        'body': json.dumps({'message_id': 'ok'}),
+                        'body': json.dumps({'name': 'ok'}),
                     },
                 }
             )

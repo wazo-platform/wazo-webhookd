@@ -62,46 +62,49 @@ class TestNotifications(BaseIntegrationTest):
             'user_uuid': ['Length must be 36.'],
         }
 
-    def test_can_send_notification_android_legacy(self) -> None:
+    def test_can_send_notification_android(self) -> None:
         third_party = MockServerClient(
             f'http://127.0.0.1:{self.service_port(443, "fcm.proxy.example.com")}'
         )
         third_party.reset()
         expected_payload_body = {
-            'data': {
-                'items': {},
-                'notification_type': 'plugin',
-                'plugin': {
-                    "action": "test",
-                    "entityId": "test-plugin",
-                    "id": "test",
-                    "payload": {},
+            'message': {
+                'android': {
+                    'notification': {
+                        'body': 'test message',
+                        'channel_id': 'io.wazo.songbird',
+                        'notification_count': 1,
+                        'title': 'test title',
+                    },
+                    'priority': 'high',
+                    'ttl': '0s',
                 },
+                'data': {
+                    'items': '',
+                    'notification_type': 'plugin',
+                    'plugin': json.dumps(
+                        {
+                            'action': 'test',
+                            'entityId': 'test-plugin',
+                            'id': 'test',
+                            'payload': {},
+                        },
+                        separators=(',', ':'),
+                        sort_keys=True,
+                    ),
+                },
+                'token': 'token-android',
             },
-            'notification': {
-                "android_channel_id": "io.wazo.songbird",
-                "badge": 1,
-                "body": "test message",
-                "title": "test title",
-            },
-            'priority': 'high',
-            'time_to_live': 0,
-            'to': 'token-android',
         }
         third_party.mock_any_response(
             {
                 'httpRequest': {
                     'path': '/fcm/send',
-                    'body': {
-                        'type': 'STRING',
-                        'string': json.dumps(
-                            expected_payload_body, separators=(',', ':')
-                        ),
-                    },
+                    'body': {'type': 'JSON', 'json': expected_payload_body},
                 },
                 'httpResponse': {
                     'statusCode': 200,
-                    'body': json.dumps({'message_id': 'message-id-plugin-test'}),
+                    'body': json.dumps({'name': 'message-id-plugin-test'}),
                 },
             }
         )
@@ -134,10 +137,7 @@ class TestNotifications(BaseIntegrationTest):
             third_party.verify,
             request={
                 'path': '/fcm/send',
-                'body': {
-                    'type': 'string',
-                    'string': json.dumps(expected_payload_body, separators=(',', ':')),
-                },
+                'body': {'type': 'JSON', 'json': json.dumps(expected_payload_body)},
             },
         )
         until.return_(verify_called, timeout=15, interval=0.5)
@@ -286,7 +286,7 @@ class TestMobileNotificationAuthCaching(BaseIntegrationTest):
                     'httpRequest': {'method': 'POST', 'path': '/fcm/send'},
                     'httpResponse': {
                         'statusCode': 200,
-                        'body': json.dumps({'message_id': 'ok'}),
+                        'body': json.dumps({'name': 'ok'}),
                     },
                 }
             )
