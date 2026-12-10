@@ -53,7 +53,7 @@ class _ConsumerMixin(ConsumerMixin):
         self, event_name: str, payload: Payload, headers: Headers | None = None
     ) -> None:
         with self.__lock:
-            subscriptions = self.__subscriptions[event_name].copy()
+            subscriptions = self.__subscriptions.get(event_name, []).copy()
         for handler, binding in subscriptions:
             if not self._check_headers_match(headers, binding):
                 continue
