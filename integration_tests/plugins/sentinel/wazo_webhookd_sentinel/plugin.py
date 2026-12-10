@@ -24,6 +24,7 @@ class SentinelResource(Resource):
         return container
 
     def get(self):
+        self._bus_consumer.wait_synchronized()
         return {'called': called, 'bindings': self._get_bindings()}
 
     def post(self):

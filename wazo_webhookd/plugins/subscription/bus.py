@@ -34,11 +34,33 @@ logger = logging.getLogger(__name__)
 
 SubscriptionHeaders = dict[str, Any]
 SubscriptionCallback = Callable[[dict[str, Any]], None]
-SubscriptionCallbackRow = tuple[
-    SubscriptionCallback | None, list[str], SubscriptionHeaders
-]
+Unbind = Callable[[], None]
 
-EMPTY_SUBSCRIPTION_CALLBACK: SubscriptionCallbackRow = None, [], {}
+
+def _binding_uuid() -> dict[str, str]:
+    # Workaround for wazo-bus: it keeps two bindings with the same arguments
+    # as two entries while RabbitMQ holds them as one, so unbinding one
+    # deletes the other at the broker. A unique argument, which RabbitMQ does
+    # not match on, keeps them apart. Remove once wazo-bus handles it.
+    return {'x-binding-uuid': str(uuid.uuid4())}
+
+
+class _DedicatedBindings:
+    """Binds each subscription event on its own at the broker."""
+
+    def __init__(self, bus_consumer: BusConsumer) -> None:
+        self._bus_consumer = bus_consumer
+
+    def bind(
+        self,
+        event_name: str,
+        handler: SubscriptionCallback,
+        headers: SubscriptionHeaders,
+    ) -> Unbind:
+        self._bus_consumer.subscribe(
+            event_name, handler, headers=headers | _binding_uuid()
+        )
+        return partial(self._bus_consumer.unsubscribe, event_name, handler)
 
 
 class SubscriptionBusEventHandler:
@@ -49,8 +71,8 @@ class SubscriptionBusEventHandler:
         service_manager: NamedExtensionManager,
         subscription_service: SubscriptionService,
     ) -> None:
-        self._bus_consumer = bus_consumer
-        self._subscription_callbacks: dict[str, SubscriptionCallbackRow] = {}
+        self._dedicated = _DedicatedBindings(bus_consumer)
+        self._registrations: dict[str, list[Unbind]] = {}
         self._lock = Lock()
         self._config = config
         self._service = subscription_service
@@ -67,7 +89,7 @@ class SubscriptionBusEventHandler:
         self._register(subscription)
 
     def on_subscription_updated(self, subscription: Subscription) -> None:
-        self._update(subscription)
+        self._register(subscription)
 
     def on_subscription_deleted(self, subscription: Subscription) -> None:
         self._unregister(subscription)
@@ -89,57 +111,27 @@ class SubscriptionBusEventHandler:
             headers.update(origin_uuid=str(wazo_uuid))
         return headers
 
-    def _register(self, subscription: Subscription):
-        uuid = subscription.uuid
-        data = subscription_schema.dump(subscription)
-
-        with self._lock:
-            fn, events, extra_headers = self._subscription_callbacks[uuid] = (
-                partial(self._callback, data),
-                subscription.events,
-                self._build_headers(subscription),
-            )
-
-        for event in events:
-            headers = self._handle_tenant_events(event, extra_headers)
-            self._bus_consumer.subscribe(event, fn, headers=headers)
-
-    def _unregister(self, subscription):
-        uuid = subscription.uuid
-        with self._lock:
-            fn, events, _ = self._subscription_callbacks.pop(
-                uuid, EMPTY_SUBSCRIPTION_CALLBACK
-            )
-
-        for event in events:
-            self._bus_consumer.unsubscribe(event, fn)
-
-    def _update(self, subscription: Subscription):
-        uuid = subscription.uuid
-        data = subscription_schema.dump(subscription)
+    def _register(self, subscription: Subscription) -> None:
+        callback = partial(self._callback, subscription_schema.dump(subscription))
         headers = self._build_headers(subscription)
-        fn = partial(self._callback, data)
-
         with self._lock:
-            prev_fn, prev_events, prev_headers = self._subscription_callbacks.pop(uuid)
+            unbinds = [
+                self._dedicated.bind(
+                    event, callback, self._handle_tenant_events(event, headers)
+                )
+                for event in subscription.events
+            ]
+            previous = self._registrations.get(subscription.uuid, [])
+            self._registrations[subscription.uuid] = unbinds
+            # Unbind the previous registration only once the new one is bound,
+            # so an event dispatched during an update is not lost
+            for unbind in previous:
+                unbind()
 
-        all_events = set(subscription.events) | set(prev_events)
-
-        for event in all_events:
-            headers = self._handle_tenant_events(event, headers)
-            if event not in subscription.events:  # removed events
-                self._bus_consumer.unsubscribe(event, prev_fn)
-            elif event not in prev_events:  # newly added event
-                self._bus_consumer.subscribe(event, fn, headers=headers)
-            elif headers != prev_headers:  # headers changed
-                self._bus_consumer.subscribe(event, fn, headers=headers)
-                self._bus_consumer.unsubscribe(event, prev_fn)
-            else:  # only update callback
-                self._bus_consumer.unsubscribe(event, prev_fn)
-                self._bus_consumer.subscribe(event, fn, headers=headers)
-
+    def _unregister(self, subscription: Subscription) -> None:
         with self._lock:
-            self._subscription_callbacks[uuid] = (fn, subscription.events, headers)
+            for unbind in self._registrations.pop(subscription.uuid, []):
+                unbind()
 
     def _callback(self, subscription: Subscription, payload: dict[str, Any]) -> None:
         try:
