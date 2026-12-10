@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import kombu.exceptions
 
 from wazo_webhookd.auth import master_tenant_uuid
+from wazo_webhookd.bus import MOBILE_EVENTS, headers_match
 
 from .celery_tasks import hook_runner_task
 from .schema import subscription_schema
@@ -34,7 +35,10 @@ logger = logging.getLogger(__name__)
 
 SubscriptionHeaders = dict[str, Any]
 SubscriptionCallback = Callable[[dict[str, Any]], None]
+Bind = Callable[[SubscriptionCallback, SubscriptionHeaders], 'Unbind']
 Unbind = Callable[[], None]
+
+MOBILE_SERVICE = 'mobile'
 
 
 def _binding_uuid() -> dict[str, str]:
@@ -63,6 +67,80 @@ class _DedicatedBindings:
         return partial(self._bus_consumer.unsubscribe, event_name, handler)
 
 
+class _SharedBinding:
+    """Binds an event once for all its subscribers and dispatches in memory."""
+
+    def __init__(self, bus_consumer: BusConsumer, event_name: str) -> None:
+        self._bus_consumer = bus_consumer
+        self._event_name = event_name
+        self._lock = Lock()
+        self._subscribers: dict[
+            tuple[str | None, str | None],
+            dict[SubscriptionCallback, SubscriptionHeaders],
+        ] = {}
+
+    def bind(
+        self, handler: SubscriptionCallback, headers: SubscriptionHeaders
+    ) -> Unbind:
+        key = self._key(headers)
+        with self._lock:
+            if not self._subscribers:
+                self._bus_consumer.subscribe(
+                    self._event_name, self._dispatch, headers=_binding_uuid()
+                )
+            self._subscribers.setdefault(key, {})[handler] = headers
+        return partial(self._unbind, key, handler)
+
+    def subscribers(self) -> list[SubscriptionHeaders]:
+        with self._lock:
+            return [
+                dict(headers)
+                for handlers in self._subscribers.values()
+                for headers in handlers.values()
+            ]
+
+    def _unbind(
+        self, key: tuple[str | None, str | None], handler: SubscriptionCallback
+    ) -> None:
+        with self._lock:
+            handlers = self._subscribers.get(key, {})
+            if handlers.pop(handler, None) is None:
+                return
+            if not handlers:
+                del self._subscribers[key]
+            if not self._subscribers:
+                self._bus_consumer.unsubscribe(self._event_name, self._dispatch)
+
+    @staticmethod
+    def _key(headers: SubscriptionHeaders) -> tuple[str | None, str | None]:
+        user = next((key for key in headers if key.startswith('user_uuid:')), None)
+        return headers.get('tenant_uuid'), user
+
+    def _dispatch(self, payload: dict[str, Any], headers: dict[str, Any]) -> None:
+        tenants = {None, headers.get('tenant_uuid')}
+        users = {None} | {key for key in headers if key.startswith('user_uuid:')}
+
+        with self._lock:
+            candidates = [
+                candidate
+                for tenant in tenants
+                for user in users
+                for candidate in self._subscribers.get((tenant, user), {}).items()
+            ]
+
+        for handler, expected in candidates:
+            if not headers_match(headers, expected):
+                continue
+            try:
+                handler(payload)
+            except Exception:
+                logger.exception(
+                    'Handler failed for event %s, subscription %s',
+                    self._event_name,
+                    expected.get('x-subscription'),
+                )
+
+
 class SubscriptionBusEventHandler:
     def __init__(
         self,
@@ -72,6 +150,9 @@ class SubscriptionBusEventHandler:
         subscription_service: SubscriptionService,
     ) -> None:
         self._dedicated = _DedicatedBindings(bus_consumer)
+        self._shared = {
+            event: _SharedBinding(bus_consumer, event) for event in MOBILE_EVENTS
+        }
         self._registrations: dict[str, list[Unbind]] = {}
         self._lock = Lock()
         self._config = config
@@ -111,13 +192,18 @@ class SubscriptionBusEventHandler:
             headers.update(origin_uuid=str(wazo_uuid))
         return headers
 
+    def _binder(self, subscription: Subscription, event_name: str) -> Bind:
+        if subscription.service == MOBILE_SERVICE and event_name in self._shared:
+            return self._shared[event_name].bind
+        return partial(self._dedicated.bind, event_name)
+
     def _register(self, subscription: Subscription) -> None:
         callback = partial(self._callback, subscription_schema.dump(subscription))
         headers = self._build_headers(subscription)
         with self._lock:
             unbinds = [
-                self._dedicated.bind(
-                    event, callback, self._handle_tenant_events(event, headers)
+                self._binder(subscription, event)(
+                    callback, self._handle_tenant_events(event, headers)
                 )
                 for event in subscription.events
             ]

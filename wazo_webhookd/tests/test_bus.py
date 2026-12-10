@@ -3,7 +3,7 @@
 
 from typing import Any
 
-from wazo_webhookd.bus import BusConsumer
+from wazo_webhookd.bus import BusConsumer, headers_match
 
 
 def make_consumer() -> BusConsumer:
@@ -45,3 +45,27 @@ class TestDispatch:
         )
 
         assert received == [{'data': {}}]
+
+
+class TestHeadersMatch:
+    def test_all_arguments_must_match_by_default(self) -> None:
+        arguments = {'name': 'event', 'tenant_uuid': 't1'}
+
+        assert headers_match({'name': 'event', 'tenant_uuid': 't1', 'a': 1}, arguments)
+        assert not headers_match({'name': 'event', 'tenant_uuid': 't2'}, arguments)
+        assert not headers_match({'name': 'event'}, arguments)
+
+    def test_any_argument_matches_with_x_match_any(self) -> None:
+        arguments = {'x-match': 'any', 'user_uuid:u1': True, 'user_uuid:u2': True}
+
+        assert headers_match({'user_uuid:u2': True}, arguments)
+        assert not headers_match({'user_uuid:u3': True}, arguments)
+
+    def test_x_arguments_are_ignored(self) -> None:
+        arguments = {'name': 'event', 'x-subscription': 'uuid', 'x-match': 'all'}
+
+        assert headers_match({'name': 'event'}, arguments)
+
+    def test_missing_headers_match_only_empty_arguments(self) -> None:
+        assert headers_match(None, {'x-match': 'all'})
+        assert not headers_match(None, {'name': 'event'})

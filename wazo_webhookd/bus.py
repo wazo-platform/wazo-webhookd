@@ -22,9 +22,28 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+MOBILE_EVENTS = (
+    'chatd_user_room_message_created',
+    'call_push_notification',
+    'call_cancel_push_notification',
+    'user_voicemail_message_created',
+    'global_voicemail_message_created',
+    'user_missed_call',
+)
+
 
 def _wants_headers(handler: Callable) -> bool:
     return len(signature(handler).parameters) == 2
+
+
+def headers_match(headers: Headers | None, arguments: Headers) -> bool:
+    compare = all if arguments.get('x-match', 'all') == 'all' else any
+    headers = headers or {}
+    return compare(
+        key in headers and headers[key] == value
+        for key, value in arguments.items()
+        if not key.startswith('x-')
+    )
 
 
 # !!DO NOT RENAME!!
@@ -41,13 +60,7 @@ class _ConsumerMixin(ConsumerMixin):
         # only perform check if exchange type is headers
         if self._exchange.type != 'headers':
             return True
-        compare = all if binding.arguments.get('x-match', 'all') == 'all' else any
-        headers = {k: v for k, v in headers.items() if not k.startswith('x-')}  # type: ignore
-        arguments = {
-            k: v for k, v in binding.arguments.items() if not k.startswith('x-')
-        }
-
-        return compare([k in headers and headers[k] == v for k, v in arguments.items()])
+        return headers_match(headers, binding.arguments)
 
     def __dispatch(
         self, event_name: str, payload: Payload, headers: Headers | None = None
