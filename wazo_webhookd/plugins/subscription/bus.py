@@ -10,8 +10,6 @@ from functools import partial
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
-import kombu.exceptions
-
 from wazo_webhookd.auth import master_tenant_uuid
 from wazo_webhookd.bus import MOBILE_EVENTS, headers_match
 
@@ -230,31 +228,15 @@ class SubscriptionBusEventHandler:
             )
             return
 
-        try:
-            hook_uuid = str(uuid.uuid4())
-
-            entry_point: EntryPoint = service.entry_point
-            entry_point_name = f'{entry_point.module}:{entry_point.attr}'
-
-            task_args = (
-                hook_uuid,
-                entry_point_name,
-                dict(self._config),
-                subscription,
-                payload,
-            )
-            hook_runner_task.delay(*task_args)
-        except kombu.exceptions.OperationalError:
-            # NOTE(sileht): That's not perfect in real life, because if celery
-            # lose the connection, we have a good chance that our bus lose it
-            # too. Anyway, we can requeue it, in case of our bus is faster to
-            # reconnect, we are fine. Otherwise, we have an exception because of
-            # disconnection and our bus will get this message again on
-            # reconnection.
-            raise
-        except Exception:
-            # NOTE(sileht): If we have a programming error, don't retry forever
-            raise
+        entry_point: EntryPoint = service.entry_point
+        entry_point_name = f'{entry_point.module}:{entry_point.attr}'
+        hook_runner_task.delay(
+            str(uuid.uuid4()),
+            entry_point_name,
+            dict(self._config),
+            subscription,
+            payload,
+        )
 
     def _handle_tenant_events(
         self, event_name: str, headers: SubscriptionHeaders
