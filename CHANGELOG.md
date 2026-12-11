@@ -16,6 +16,12 @@
 * New endpoint `GET /1.0/metrics`: Prometheus metrics, without authentication.
   It is served by the `metrics` plugin, disabled by default; enable it with
   `enabled_plugins: {metrics: true}`.
+* Android push notifications are now always sent with the FCM HTTP v1 API,
+  including through the push proxy (`mobile_fcm_notification_end_point`).
+  The legacy FCM API and the `pyfcm` dependency are no longer used.
+* The `fcm_api_key` mobile external auth setting is no longer supported: Google
+  shut down the legacy FCM API it was used with. Use `fcm_service_account_info`
+  instead.
 
 ## 26.11
 

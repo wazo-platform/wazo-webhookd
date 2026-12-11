@@ -30,7 +30,6 @@ Depends:
  python3-netifaces,
  python3-prometheus-flask-exporter,
  python3-psycopg2,
- python3-pyfcm,
  python3-requests,
  python3-setproctitle,
  python3-sqlalchemy,

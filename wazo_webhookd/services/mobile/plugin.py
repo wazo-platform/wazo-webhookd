@@ -7,7 +7,6 @@ import json
 import logging
 import tempfile
 import time
-import warnings
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -33,12 +32,7 @@ from wazo_webhookd.services.helpers import (
 
 from ...database.models import Subscription
 from .exceptions import NotificationError
-from .fcm_client import (
-    FCMNotification,
-    FCMNotificationLegacy,
-    FCMNotificationProtocol,
-    RetryAfterException,
-)
+from .fcm_client import FCMNotification, FCMNotificationProxy
 
 if TYPE_CHECKING:
     from wazo_auth_client.types import TokenDict
@@ -127,8 +121,12 @@ class NotificationSentStatusDict(TypedDict):
     full_response: FcmResponseDict | RequestDetailsDict
 
 
+def _json_compact(value: Any) -> str:
+    return json.dumps(value, separators=(',', ':'), sort_keys=True)
+
+
 REQUEST_TIMEOUTS = httpx.Timeout(connect=10, read=15, write=15, pool=None)
-FCM_LEGACY_REQUEST_TIMEOUT = 15
+FCM_PROXY_REQUEST_TIMEOUT = 15
 
 DEFAULT_ANDROID_CHANNEL_ID = 'io.wazo.songbird'
 
@@ -571,17 +569,14 @@ class PushNotification:
                     'full_response': apn_response,
                 }
         else:
-            try:
-                fcm_response = self._send_via_fcm(
-                    message_title, message_body, data, data_only
-                )
-                return {
-                    'success': fcm_response['success'] >= 1,
-                    'protocol_used': 'fcm',
-                    'full_response': fcm_response,
-                }
-            except RetryAfterException as e:
-                raise HookRetry({"error": str(e)})
+            fcm_response = self._send_via_fcm(
+                message_title, message_body, data, data_only
+            )
+            return {
+                'success': fcm_response['success'] >= 1,
+                'protocol_used': 'fcm',
+                'full_response': fcm_response,
+            }
 
     @staticmethod
     def _can_send_to_apn(external_tokens: ExternalMobileDict) -> bool:
@@ -607,78 +602,42 @@ class PushNotification:
             message_body,
             data_only,
         )
-        fcm_service_account_info: dict
-        fcm_api_key: str
-        has_api_key = bool(self.external_config.get('fcm_api_key'))
-        has_service_account_info = bool(
-            self.external_config.get('fcm_service_account_info')
-        )
-        legacy_fcm = True
-
-        if has_service_account_info:
-            fcm_service_account_info_raw = self.external_config[
-                'fcm_service_account_info'
-            ]
-            fcm_service_account_info = json.loads(fcm_service_account_info_raw)
-            fcm_end_point = FCMNotification.FCM_END_POINT
-            legacy_fcm = False
-            logger.debug('Using FCM v1 client')
-        elif has_api_key:
-            fcm_api_key = self.external_config['fcm_api_key']
-            fcm_end_point = FCMNotificationLegacy.FCM_END_POINT
-            logger.debug('Using FCM legacy client')
-            warnings.warn(
-                "Using Firebase Cloud Messaging Legacy Client will be deprecated "
-                "in June 2024. Please generate new credentials and use the service account "
-                "information file instead. \n"
-                "See https://firebase.google.com/docs/cloud-messaging"
-                "/migrate-v1#provide-credentials-manually",
-                FutureWarning,
+        push_service: FCMNotification
+        notify_kwargs: dict[str, Any] = {}
+        if fcm_service_account_info := self.external_config.get(
+            'fcm_service_account_info'
+        ):
+            push_service = FCMNotification(
+                service_account_info=json.loads(fcm_service_account_info)
             )
+            logger.debug('Using FCM v1 client')
         elif self.jwt:
-            fcm_api_key = self.jwt
-            fcm_end_point = self.config['mobile_fcm_notification_end_point']
-            logger.debug('Using FCM legacy client with JWT')
+            push_service = FCMNotificationProxy(
+                self.config['mobile_fcm_notification_end_point'], self.jwt
+            )
+            notify_kwargs['timeout'] = FCM_PROXY_REQUEST_TIMEOUT
+            logger.debug('Using FCM v1 client through the push proxy')
         else:
             raise Exception(
-                'Unable to send notification to FCM: no valid authorization'
+                'Unable to send notification to FCM: no valid authorization '
                 'found to be sent to FCM'
             )
 
-        push_service: FCMNotificationProtocol
-        if legacy_fcm:
-            push_service = FCMNotificationLegacy(api_key=fcm_api_key)
-        else:
-            push_service = FCMNotification(
-                service_account_info=fcm_service_account_info
-            )
-
-        push_service.FCM_END_POINT = fcm_end_point
-
         notification_type = data['notification_type']
 
-        if legacy_fcm:
-            notify_kwargs = {
-                'registration_id': self.external_tokens['token'],
-                'data_message': data,
-                'time_to_live': 0,
-                'timeout': FCM_LEGACY_REQUEST_TIMEOUT,
-            }
-        else:
-            data_ = dict(data)
-            # data payload must be serialized into a string
-            if data_payload := data.get('items', None):
-                data_['items'] = json.dumps(
-                    data_payload, separators=(',', ':'), sort_keys=True
-                )
-            else:
-                data_['items'] = ""
+        # FCM v1 data values must be strings
+        data_ = {
+            key: value if isinstance(value, str) else _json_compact(value)
+            for key, value in data.items()
+        }
+        if not data.get('items'):
+            data_['items'] = ""
 
-            notify_kwargs = {
-                'registration_token': self.external_tokens['token'],
-                'data_message': data_,
-                'time_to_live': 0,
-            }
+        notify_kwargs |= {
+            'registration_token': self.external_tokens['token'],
+            'data_message': data_,
+            'time_to_live': 0,
+        }
 
         # special treatment of some notification types
         if notification_type == NotificationType.INCOMING_CALL:
