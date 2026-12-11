@@ -1,11 +1,17 @@
 # Copyright 2020-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from hamcrest import assert_that, equal_to
+from hamcrest import assert_that, equal_to, has_length
 from wazo_test_helpers import until
 from wazo_test_helpers.bus import BusClient
 
-from .helpers.base import BaseIntegrationTest
+from .helpers.base import (
+    MASTER_TOKEN,
+    USER_1_UUID,
+    USER_2_UUID,
+    USERS_TENANT,
+    BaseIntegrationTest,
+)
 from .helpers.wait_strategy import ConnectedWaitStrategy
 
 
@@ -43,3 +49,45 @@ class TestBusConsumer(BaseIntegrationTest):
         webhookd = self.make_webhookd(token=None)
         response = webhookd.sentinel_bus.get()
         assert_that(response['last_event_payload'], equal_to(expected_payload))
+
+
+class TestSharedBindings(BaseIntegrationTest):
+    asset = 'base'
+    wait_strategy = ConnectedWaitStrategy()
+
+    def test_mobile_subscriptions_share_one_binding_per_event(self):
+        webhookd = self.make_webhookd(MASTER_TOKEN, USERS_TENANT)
+        subscriptions = [
+            webhookd.subscriptions.create(
+                {
+                    'name': f'mobile-{user_uuid}',
+                    'service': 'mobile',
+                    'config': {},
+                    'events': ['call_push_notification'],
+                    'events_user_uuid': user_uuid,
+                }
+            )
+            for user_uuid in (USER_1_UUID, USER_2_UUID)
+        ]
+        for subscription in subscriptions:
+            self.addCleanup(webhookd.subscriptions.delete, subscription['uuid'])
+            self.ensure_webhookd_consume_subscription(subscription)
+
+        assert_that(self._broker_bindings('call_push_notification'), has_length(1))
+
+    def _broker_bindings(self, event_name):
+        output = self.docker_exec(
+            [
+                'rabbitmqctl',
+                '--quiet',
+                'list_bindings',
+                'destination_name',
+                'arguments',
+            ],
+            service_name='rabbitmq',
+        )
+        return [
+            row
+            for row in output.decode().splitlines()
+            if row.startswith('wazo_webhookd.') and f'"{event_name}"' in row
+        ]

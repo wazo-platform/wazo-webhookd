@@ -10,6 +10,9 @@
       jobs:
         - webhookd-tox-integration
         - webhookd-debian-packaging
+    experimental:
+      jobs:
+        - wazo-acceptance-bookworm
 
 - job:
     name: webhookd-tox-integration

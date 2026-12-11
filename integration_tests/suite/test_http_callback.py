@@ -432,6 +432,30 @@ class TestHTTPCallback(BaseIntegrationTest):
         )
 
     @subscription(TEST_SUBSCRIPTION)
+    def test_given_one_http_subscription_when_update_config_then_callback_triggered_with_new_config(  # noqa: E501
+        self, subscription
+    ):
+        webhookd = self.make_webhookd(MASTER_TOKEN)
+
+        subscription['config']['url'] = 'http://third-party-http:1080/new-url'
+        webhookd.subscriptions.update(subscription['uuid'], subscription)
+        self.ensure_webhookd_consume_subscription(subscription)
+
+        self.bus.publish(
+            trigger_event(),
+            routing_key=SOME_ROUTING_KEY,
+            headers={'name': TRIGGER_EVENT_NAME},
+        )
+
+        until.assert_(
+            self.make_third_party_verify_callback(
+                request={'method': 'GET', 'path': '/new-url'}
+            ),
+            timeout=10,
+            interval=0.5,
+        )
+
+    @subscription(TEST_SUBSCRIPTION)
     @subscription(TEST_SUBSCRIPTION)
     def test_given_two_http_subscription_when_one_deleted_then_one_http_callback(
         self, subscription, subscription_to_remove

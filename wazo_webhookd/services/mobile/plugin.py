@@ -20,6 +20,7 @@ from requests.exceptions import HTTPError
 from wazo_auth_client import Client as AuthClient
 from wazo_bus.resources.voicemail.types import VoicemailMessageDict
 
+from wazo_webhookd.bus import MOBILE_EVENTS
 from wazo_webhookd.plugins.subscription.notifier import SubscriptionNotifier
 from wazo_webhookd.plugins.subscription.service import SubscriptionService
 from wazo_webhookd.services.helpers import (
@@ -281,14 +282,7 @@ class Service:
                         f'{tenant_uuid}/{user_uuid}'
                     ),
                     'service': 'mobile',
-                    'events': [
-                        'chatd_user_room_message_created',
-                        'call_push_notification',
-                        'call_cancel_push_notification',
-                        'user_voicemail_message_created',
-                        'global_voicemail_message_created',
-                        'user_missed_call',
-                    ],
+                    'events': list(MOBILE_EVENTS),
                     'events_user_uuid': user_uuid,
                     # 'events_tenant_uuid': tenant_uuid,
                     'owner_user_uuid': user_uuid,
